@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.egg-info/
+.env
+state/
+output/
+private/
+.rig/bin/
+*.sqlite3*
+*.pdf
+*.png
+!examples/assets/*.png

@@ -1,0 +1,87 @@
+{
+  "id": "lena",
+  "title": "Morning Magazine",
+  "timezone": "Europe/Belgrade",
+  "print_time": "11:00",
+  "print_window_minutes": 20,
+  "body_pt": 9.7,
+  "max_age_hours": 48,
+  "max_items": 8,
+  "weather_delta_c": 6,
+  "printer": "",
+  "printer_uri": "",
+  "printer_uuid": "",
+  "model": "claude-sonnet-5-5",
+  "api_key_envs": [
+    "ANTHROPIC_API_KEY"
+  ],
+  "textlint_command": [
+    "text-lint",
+    "check",
+    "--lang",
+    "ru",
+    "--profile",
+    "prose",
+    "--format",
+    "json"
+  ],
+  "sections": {
+    "friends": {
+      "label": "Свои",
+      "priority": 100,
+      "max_items": 4
+    },
+    "agents": {
+      "label": "Сделано",
+      "priority": 90,
+      "max_items": 2
+    },
+    "ai": {
+      "label": "Технологии",
+      "priority": 80,
+      "max_items": 4
+    },
+    "pets": {
+      "label": "Дом",
+      "priority": 85,
+      "max_items": 2
+    },
+    "weather": {
+      "label": "За окном",
+      "priority": 70,
+      "max_items": 1
+    },
+    "meme": {
+      "label": "На последней",
+      "priority": 30,
+      "max_items": 1
+    },
+    "politics": {
+      "label": "Важное",
+      "priority": 75,
+      "max_items": 1
+    },
+    "science": {
+      "label": "Открытие",
+      "priority": 55,
+      "max_items": 1
+    },
+    "spacex": {
+      "label": "Космос",
+      "priority": 50,
+      "max_items": 1
+    },
+    "tesla": {
+      "label": "Транспорт",
+      "priority": 45,
+      "max_items": 1
+    },
+    "reading": {
+      "label": "К чтению",
+      "priority": 20,
+      "max_items": 2
+    }
+  },
+  "sources": [],
+  "configuration_status": "Template: configure private sources and printer identity before enabling"
+}

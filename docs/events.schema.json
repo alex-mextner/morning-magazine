@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/alex-mextner/morning-magazine/docs/events.schema.json",
+  "title": "Morning Magazine collector document",
+  "type": "object",
+  "required": ["items"],
+  "properties": {
+    "demo": {"type": "boolean"},
+    "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+    "collection_failures": {"type": "array", "items": {"type": "object", "properties": {"optional": {"type": "boolean"}, "error": {"type": "string"}}}}
+  },
+  "$defs": {
+    "item": {
+      "type": "object",
+      "required": ["id", "category", "title", "body", "source"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "event_id": {"type": "string", "minLength": 1},
+        "category": {"enum": ["friends", "agents", "ai", "pets", "weather", "meme", "politics", "science", "spacex", "tesla", "reading"]},
+        "title": {"type": "string", "minLength": 1, "maxLength": 300},
+        "body": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "source": {
+          "type": "object", "required": ["url", "author", "text"],
+          "properties": {
+            "url": {"type": "string", "format": "uri"},
+            "author": {"type": "string", "minLength": 1},
+            "text": {"type": "string", "minLength": 1},
+            "published_at": {"type": "string", "format": "date-time"}
+          }
+        },
+        "event_at": {"type": "string", "format": "date-time"},
+        "due_at": {"type": "string", "format": "date-time"},
+        "audience": {"type": "string"},
+        "quote": {"type": "string"},
+        "page": {"type": "integer", "minimum": 1, "maximum": 4},
+        "importance": {"type": "number"},
+        "verified": {"type": "boolean"},
+        "material": {"type": "boolean"},
+        "occurred": {"type": "boolean"},
+        "direct_relevance": {"type": "boolean"},
+        "result_url": {"type": "string", "format": "uri"},
+        "temperature_delta_c": {"type": "number"},
+        "weather_alert": {"type": ["boolean", "string"]},
+        "image": {
+          "type": "object", "required": ["path", "credit", "rights"],
+          "properties": {"path": {"type": "string"}, "credit": {"type": "string"}, "rights": {"type": "string"}, "url": {"type": "string", "format": "uri"}}
+        },
+        "chart": {
+          "type": "object", "required": ["unit", "source", "values"],
+          "properties": {
+            "unit": {"type": "string"}, "source": {"type": "string"},
+            "values": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object", "required": ["label", "value"], "properties": {"label": {"type": "string"}, "value": {"type": "number", "minimum": 0}}}}
+          }
+        }
+      }
+    }
+  }
+}

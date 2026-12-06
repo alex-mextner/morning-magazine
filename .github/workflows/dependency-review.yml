@@ -1,0 +1,34 @@
+# Project-owned public-repository gate. It compares GitHub dependency metadata;
+# no PR checkout, package-manager invocation, or candidate configuration is read.
+name: dependency-review
+
+on:
+  # The unprivileged PR event validates this initial gate before it exists on main.
+  pull_request:
+  pull_request_target:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Base commit
+        required: true
+      head_ref:
+        description: Head commit
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    name: ${{ github.event_name == 'pull_request' && 'dependency-review (preview)' || 'dependency-review' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare dependency metadata
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime,development,unknown
+          comment-summary-in-pr: never
+          base-ref: ${{ inputs.base_ref }}
+          head-ref: ${{ inputs.head_ref }}

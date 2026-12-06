@@ -1,0 +1,119 @@
+{
+  "demo": true,
+  "note": "Referenced research specimen, not current news or private life. Never eligible for automatic printing.",
+  "items": [
+    {
+      "id": "owned-editor",
+      "category": "ai",
+      "title": "Газета с памятью о читателе",
+      "body": "Morning Paper хранит источники и редакционные предпочтения отдельными файлами. Агент собирает выпуск, а CLI превращает его в PDF. В следующем номере можно учитывать обратную связь: какие темы убрать, чему дать больше места и какие события уже попадали на страницы.",
+      "page": 1,
+      "source": {
+        "url": "https://github.com/dmthepm/morning-paper",
+        "author": "dmthepm",
+        "text": "A real paper every morning, from your private newsroom.",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public",
+      "quote": "A real paper every morning, from your private newsroom."
+    },
+    {
+      "id": "quiet-paper",
+      "category": "ai",
+      "title": "Ноль звёзд не мешает хорошей идее",
+      "body": "Ulak собирает RSS и умеет работать без языковой модели: использует выдержки издателей. Для редакторской обработки можно подключить внешний API. Проект поддерживает CUPS и двухстороннюю печать. Если подходящих материалов мало, программа не дописывает новости для объёма.",
+      "page": 1,
+      "source": {
+        "url": "https://github.com/cngil/ulak",
+        "author": "cngil",
+        "text": "Configurable, print-first daily newspaper from RSS feeds and optional local or hosted language models.",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public"
+    },
+    {
+      "id": "real-printer",
+      "category": "ai",
+      "title": "Номер готовится, пока хозяин спит",
+      "body": "Автор Coffee Edition разделил редакцию, вёрстку и отправку принтеру. Агент пишет JSON, шаблон собирает страницы, а отдельный клиент забирает готовое задание. В статье показана настоящая распечатка и разобраны ошибки, которые обнаружились за первые недели.",
+      "page": 2,
+      "source": {
+        "url": "https://erolsen.dev/writing/coffee-edition",
+        "author": "Erol Sen",
+        "text": "Every night a Claude routine writes a two-page issue from my notes, GitHub Actions lays it out and checks every page, and a Raspberry Pi",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public"
+    },
+    {
+      "id": "layout-check",
+      "category": "reading",
+      "title": "Мелкий шрифт не исправляет переполнение",
+      "body": "В Coffee Edition проверяют, не вышел ли текст за колонку и сохранились ли символы в PDF. В Morning Magazine переполнение тоже останавливает сборку. Редактор сокращает текст или переносит заметку в следующий выпуск; размер основного шрифта остаётся читаемым.",
+      "page": 2,
+      "source": {
+        "url": "https://github.com/ierolsen/coffee-edition-kit/blob/main/docs/printers.md",
+        "author": "Coffee Edition Kit",
+        "text": "Coffee Edition prints through IPP, the protocol behind AirPrint and Mopria, on port 631.",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public"
+    },
+    {
+      "id": "data-first",
+      "category": "ai",
+      "title": "Числа считает код",
+      "body": "В Hermes Paper Agent рубрики устроены по-разному. Таблицы и числовые показатели готовят обычные программы, а модель пишет связный текст по предоставленным материалам. Первая полоса собирается в конце, когда остальные статьи уже готовы. Движок Vael Paper отвечает за оформление.",
+      "page": 3,
+      "source": {
+        "url": "https://github.com/vaelkeep/hermes-paper-agent",
+        "author": "vaelkeep",
+        "text": "Data desks turn structured data into correct tables by code — no model in the loop.",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public"
+    },
+    {
+      "id": "local-sources",
+      "category": "friends",
+      "title": "Социальная лента может стать конечной",
+      "body": "OffScroll объединяет RSS, Mastodon и Bluesky в печатный PDF. Для отбора материалов использует локальную модель. Это пример подключения нескольких источников, хотя поддержки частных переписок Instagram и Telegram в перечисленных возможностях нет.",
+      "page": 3,
+      "source": {
+        "url": "https://github.com/offscroll/offscroll",
+        "author": "offscroll",
+        "text": "Multi-source ingestion -- RSS/Atom feeds, Mastodon, Bluesky",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public"
+    },
+    {
+      "id": "no-feed",
+      "category": "reading",
+      "title": "У идеи есть предыстория",
+      "body": "Little Printer студии BERG ещё в 2012 году объединял новости, головоломки и сообщения друзей в маленькую персональную газету. Современные модели добавляют отбор и редактуру, но сам утренний ритуал появился раньше. Ограниченная страница помогает дочитать выпуск до конца.",
+      "page": 4,
+      "source": {
+        "url": "https://berglondon.com/projects/bergcloud/",
+        "author": "BERG",
+        "text": "Little Printer lives in your home, bringing you news, puzzles and gossip from your friends.",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public"
+    },
+    {
+      "id": "paper-finish",
+      "category": "meme",
+      "title": "На этом новости закончились",
+      "body": "Оригинальная редакционная подпись для пробного выпуска: «Бесконечная лента достигла физического края бумаги». Это демонстрационный юмористический блок, а не цитата реального человека и не новость.",
+      "page": 4,
+      "source": {
+        "url": "https://github.com/alex-mextner/morning-magazine",
+        "author": "Morning Magazine, демонстрационный текст",
+        "text": "Бесконечная лента достигла физического края бумаги",
+        "observed_at": "2026-12-06T12:00:00+01:00"
+      },
+      "audience": "public"
+    }
+  ]
+}

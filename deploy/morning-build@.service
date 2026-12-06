@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare Morning Magazine edition for %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Europe/Belgrade
+EnvironmentFile=-%h/.config/morning-magazine/private.env
+ExecStart=%h/.local/share/morning-magazine/venv/bin/morning-magazine build --profile %h/.config/morning-magazine/%i.json --output %h/.local/share/morning-magazine/editions --state %h/.local/share/morning-magazine/state.sqlite3 --live --edit
+TimeoutStartSec=40min
+NoNewPrivileges=true
