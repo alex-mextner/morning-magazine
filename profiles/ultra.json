@@ -52,7 +52,7 @@
       "max_items": 1
     },
     "meme": {
-      "label": "На последней",
+      "label": "Обложка",
       "priority": 30,
       "max_items": 1
     },
@@ -80,8 +80,30 @@
       "label": "К чтению",
       "priority": 20,
       "max_items": 2
+    },
+    "local": {
+      "label": "Город",
+      "priority": 85,
+      "max_items": 3
+    },
+    "culture": {
+      "label": "Культура",
+      "priority": 80,
+      "max_items": 3
+    },
+    "home": {
+      "label": "Дом",
+      "priority": 80,
+      "max_items": 2
     }
   },
   "sources": [],
-  "configuration_status": "Template: configure private sources and printer identity before enabling"
+  "configuration_status": "Template: configure private sources and printer identity before enabling",
+  "editorial_targets": {
+    "personal": 30,
+    "technology": 25,
+    "local_culture": 20,
+    "work": 15,
+    "home": 10
+  }
 }

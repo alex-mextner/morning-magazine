@@ -14,7 +14,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Flowable, Image, Paragraph, Spacer
 
-from .content import IssueError
+from .content import IssueError, item_pool, rejected_item, validate_cover_meme
 
 INK = colors.HexColor("#18232c")
 BLUE = colors.HexColor("#0055e8")
@@ -90,6 +90,8 @@ def blocks(item, width, assets_root, profile):
             leading=body_size * 1.3,
             textColor=INK,
             spaceAfter=5,
+            allowWidows=0,
+            allowOrphans=0,
         ),
         "quote": ParagraphStyle(
             "quote",
@@ -118,7 +120,8 @@ def blocks(item, width, assets_root, profile):
         .get(item["category"], {})
         .get("label", item["category"])
     )
-    result = [text(label.upper(), "label"), text(item["title"], "head")]
+    result = [] if item["category"] == "meme" else [text(label.upper(), "label")]
+    result.append(text(item["title"], "head"))
     if item.get("image"):
         spec = item["image"]
         picture = Image(str((Path(assets_root) / spec["path"]).resolve()))
@@ -253,19 +256,58 @@ def draw_column(c, stories, x, y, column):
         )
 
 
-def place_story(item, flow, needed, preferred, pages, used, capacity):
-    for page in range(preferred, 4):
+def take_column(remaining, width, capacity):
+    column, used = [], 0.0
+    while remaining:
+        block = remaining[0]
+        before = getattr(block, "spaceBefore", 0)
+        after = getattr(block, "spaceAfter", 0)
+        height = block.wrap(width, 10000)[1]
+        available = capacity - used - before - after
+        if height <= available + 0.01:
+            column.append(remaining.pop(0))
+            used += before + height + after
+            continue
+        if isinstance(block, Paragraph) and block.style.name in ("body", "quote"):
+            parts = block.split(width, max(0, available))
+            if len(parts) >= 2:
+                column.append(parts[0])
+                used += measure(parts[:1], width)
+                remaining[0:1] = parts[1:]
+        break
+    return column, used
+
+
+def split_columns(flow, width, capacity):
+    """Continue complete paragraphs within one page; images and titles stay whole."""
+    remaining = list(flow)
+    results = [take_column(remaining, width, capacity) for _ in range(2)]
+    columns, heights = map(list, zip(*results))
+    return (columns, heights) if not remaining and all(columns) else None
+
+
+def place_story(item, flow, needed, preferred, pages, used, capacity, width):
+    order = [0] if item["category"] == "meme" else list(range(preferred, 4)) + list(range(preferred))
+    for page in order:
         col = min(range(2), key=lambda n: used[page][n])
         if used[page][col] + needed <= capacity[page]:
             pages[page][col].append((item, flow))
             used[page][col] += needed
             return
+        if not any(used[page]) and item["category"] != "meme":
+            divided = split_columns(flow, width, capacity[page])
+            if divided:
+                columns, heights = divided
+                for col in range(2):
+                    pages[page][col].append((item, columns[col]))
+                    used[page][col] = heights[col]
+                return
     raise IssueError(
         f"Layout overflow: {item['id']}; edit or defer the story, font size is never reduced"
     )
 
 
-def render(items, profile, date, output, assets_root, draft=False):
+def plan(items, profile, assets_root):
     register_fonts(profile)
     check_glyphs(items, profile)
     width, height = A5
@@ -275,13 +317,51 @@ def render(items, profile, date, output, assets_root, draft=False):
     capacity = [y - 14 * mm for y in top]
     pages = [[[], []] for _ in range(4)]
     used = [[0.0, 0.0] for _ in range(4)]
-    for index, item in enumerate(items):
+    ordered = sorted(items, key=lambda item: item["category"] != "meme")
+    for index, item in enumerate(ordered):
+        validate_cover_meme(item)
         preferred = int(item.get("page", index * 4 // max(1, len(items)) + 1)) - 1
         if not 0 <= preferred < 4:
             raise IssueError("page must be 1 through 4")
         flow = blocks(item, column, assets_root, profile)
         needed = measure(flow, column)
-        place_story(item, flow, needed, preferred, pages, used, capacity)
+        place_story(item, flow, needed, preferred, pages, used, capacity, column)
+    return pages, used, top, column, margin, gap
+
+
+def fit_items(items, profile, assets_root):
+    """Defer whole stories before linting, without clipping or rewriting their copy."""
+    selected, rejected = [], []
+    for item in items:
+        try:
+            plan(selected + [item], profile, assets_root)
+        except IssueError as exc:
+            if not str(exc).startswith("Layout overflow:"):
+                raise
+            rejected.append(rejected_item(item, "layout space budget: complete story deferred"))
+        else:
+            selected.append(item)
+    return selected, rejected
+
+
+def placement_receipt(pages, column, profile):
+    coverage = {}
+    placements = []
+    for page, columns in enumerate(pages):
+        for col, stories in enumerate(columns):
+            for item, flow in stories:
+                height_used = measure(flow, column)
+                pool = "cover" if item["category"] == "meme" else item_pool(item, profile)
+                coverage[pool] = coverage.get(pool, 0) + height_used
+                placements.append({"id": item["id"], "page": page + 1, "column": col + 1,
+                                   "height_points": round(height_used, 2)})
+    total = sum(coverage.values()) or 1
+    return placements, {pool: round(points / total * 100, 1) for pool, points in coverage.items()}
+
+
+def render(items, profile, date, output, assets_root, draft=False):
+    pages, used, top, column, margin, gap = plan(items, profile, assets_root)
+    width, height = A5
     output = Path(output)
     c = canvas.Canvas(str(output), pagesize=A5, invariant=1, pageCompression=1)
     c.setTitle(f"{profile.get('title', 'Morning Magazine')} · {date}")
@@ -310,11 +390,14 @@ def render(items, profile, date, output, assets_root, draft=False):
         c.showPage()
     c.save()
     check_pdf(output, items)
+    placements, coverage = placement_receipt(pages, column, profile)
     return {
         "pages": 4,
         "body_pt": max(9.5, float(profile.get("body_pt", 9.7))),
         "columns": 2,
         "used_points": used,
+        "placements": placements,
+        "topic_area_percent": coverage,
     }
 
 

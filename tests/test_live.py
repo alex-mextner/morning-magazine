@@ -25,11 +25,11 @@ class EvidenceTests(unittest.TestCase):
             "source": {"text": "source"},
         }
         with self.assertRaisesRegex(ValueError, "layout budget"):
-            editor._edited_item(item, {"title": "Заголовок", "body": "слово " * 41}, 0)
+            editor._edited_item(item, {"title": "Заголовок", "body": "слово " * 161}, 0)
         edited, _ = editor._edited_item(
-            item, {"title": "Заголовок", "body": "слово " * 40}, 0
+            item, {"title": "Заголовок", "body": "слово " * 160}, 0
         )
-        self.assertEqual(len(edited["body"].split()), 40)
+        self.assertEqual(len(edited["body"].split()), 160)
 
     def test_modified_date_never_becomes_publication(self):
         parser = live_sources.Article()

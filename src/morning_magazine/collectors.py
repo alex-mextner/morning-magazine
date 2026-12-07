@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from .content import IssueError, load_json, timestamp
 
@@ -59,10 +61,13 @@ def feed_nodes(spec):
         data = response.read(2_000_001)
     if (
         len(data) > 2_000_000
+        or b"\x00" in data
         or b"<!DOCTYPE" in data.upper()
         or b"<!ENTITY" in data.upper()
     ):
-        raise IssueError("Feed exceeds limits or contains a DTD/entity declaration")
+        raise IssueError(
+            "Feed exceeds limits, uses unsupported encoding, or declares a DTD/entity"
+        )
     root, atom = ET.fromstring(data), "{http://www.w3.org/2005/Atom}"
     return root.findall("./channel/item") or root.findall(f"{atom}entry")
 
@@ -113,6 +118,7 @@ def feed_item(node, spec):
         return None
     parser = Plain()
     parser.feed(raw)
+    parser.close()
     original = " ".join(" ".join(parser.parts).split())
     if not original:
         return None
@@ -130,6 +136,7 @@ def feed_item(node, spec):
             "published_at": published.isoformat(),
             "text": original,
         },
+        "audience": "public",
         "editorial_state": "publisher_excerpt",
     }
 
@@ -160,11 +167,28 @@ def json_payload(path):
     return payload
 
 
-def source_payload(spec, base):
+def source_payload(spec, base, profile=None, now=None, assets_root=None):
+    if "optional" in spec and not isinstance(spec["optional"], bool):
+        raise IssueError("Source optional must be boolean")
     if spec["type"] == "json":
-        return json_payload(Path(base) / spec["path"])
+        from .telegram_intake import validate_payload_freshness
+
+        payload = json_payload(Path(base) / spec["path"])
+        zone = (profile or {}).get("timezone", "Europe/Belgrade")
+        validate_payload_freshness(payload, now or datetime.now(ZoneInfo(zone)), zone)
+        return payload
     if spec["type"] == "rss":
+        if "enrich" in spec and not isinstance(spec["enrich"], bool):
+            raise IssueError("RSS enrich must be boolean")
+        if spec.get("enrich"):
+            from . import rss_enrichment
+
+            return rss_enrichment.collect(spec, profile or {}, now, assets_root)
         return {"items": rss(spec)}
+    if spec["type"] == "weather":
+        from . import weather_intake
+
+        return weather_intake.collect(spec, now=now)
     raise IssueError("Unsupported collector")
 
 
@@ -181,20 +205,38 @@ def collection_failure(spec, exc):
         "url": spec.get("url"),
         "path": spec.get("path"),
         "error": error,
-        "optional": spec.get("optional", False),
+        "optional": spec.get("optional") is True,
     }
 
 
-def collect(profile, base):
-    result = {"items": [], "collection_failures": []}
+def source_failures(payload, spec):
+    failures = payload.get("collection_failures", [])
+    if spec.get("optional") is True:
+        return [{**failure, "optional": True} for failure in failures]
+    return failures
+
+
+def collect(profile, base, assets_root=None, now=None):
+    result = {"items": [], "collection_failures": [], "collector_receipts": []}
+    now = now or datetime.now(ZoneInfo(profile.get("timezone", "Europe/Belgrade")))
+    assets_root = Path(assets_root or Path(base) / "assets").resolve()
     for spec in profile.get("sources", []):
         try:
-            payload = source_payload(spec, base)
+            payload = source_payload(spec, base, profile, now, assets_root)
         except Exception as exc:
             result["collection_failures"].append(collection_failure(spec, exc))
             continue
         result["items"].extend(payload["items"])
-        result["collection_failures"].extend(payload.get("collection_failures", []))
+        result["collection_failures"].extend(source_failures(payload, spec))
+        details = {
+            name: payload[name]
+            for name in ("telegram_intake", "rss_intake", "weather_check")
+            if name in payload
+        }
+        if details:
+            result["collector_receipts"].append(
+                {"source": spec.get("name", spec["type"]), **details}
+            )
         if payload.get("demo"):
             result["demo"] = True
     return result

@@ -103,14 +103,14 @@
     },
     {
       "id": "paper-finish",
-      "category": "meme",
-      "title": "На этом новости закончились",
-      "body": "Оригинальная редакционная подпись для пробного выпуска: «Бесконечная лента достигла физического края бумаги». Это демонстрационный юмористический блок, а не цитата реального человека и не новость.",
+      "category": "reading",
+      "title": "Архив помогает проверить выпуск",
+      "body": "У каждого выпуска сохраняются исходные материалы, причины отбора и отказа, результат проверки текста и готовый PDF. Этот архив позволяет вернуться к первоисточнику и увидеть, какие сведения вошли в газету. Личные выпуски остаются вне публичного репозитория.",
       "page": 4,
       "source": {
         "url": "https://github.com/alex-mextner/morning-magazine",
-        "author": "Morning Magazine, демонстрационный текст",
-        "text": "Бесконечная лента достигла физического края бумаги",
+        "author": "Morning Magazine, документация",
+        "text": "The receipt retains selected/rejected IDs, original evidence, editing usage, lint reports and collection failures. Treat it and the SQLite database as private.",
         "observed_at": "2026-12-06T12:00:00+01:00"
       },
       "audience": "public"

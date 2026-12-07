@@ -5,6 +5,9 @@ __pycache__/
 state/
 output/
 private/
+.cache/
+images/
+events.json
 .rig/bin/
 *.sqlite3*
 *.pdf

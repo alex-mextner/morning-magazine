@@ -23,6 +23,7 @@ def item(**changes):
     original = {
         "id": "a",
         "category": "ai",
+        "audience": "public",
         "title": "Новая заметка",
         "body": "Проверенные сведения из первоисточника. Подробности сохранены для читателя.",
         "source": {
@@ -239,7 +240,7 @@ class LayoutAndProtocolTests(unittest.TestCase):
             self.assertEqual(len(b.pages), 2)
             text = b.pages[0].extract_text()
             self.assertLess(
-                text.index("На этом новости"), text.index("Газета с памятью")
+                text.index("Архив помогает"), text.index("Газета с памятью")
             )
             self.assertAlmostEqual(float(b.pages[0].mediabox.width), 841.8898, places=3)
             self.assertIn("Газета с памятью", a.pages[0].extract_text())

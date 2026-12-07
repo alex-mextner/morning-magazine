@@ -1,0 +1,11 @@
+[Unit]
+Description=Read selected Telegram sources before the newspaper build
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Belgrade
+Persistent=false
+AccuracySec=30s
+Unit=morning-telegram@%i.service
+
+[Install]
+WantedBy=timers.target

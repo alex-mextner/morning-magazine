@@ -18,6 +18,7 @@ def story():
     return {
         "id": "valid",
         "category": "ai",
+        "audience": "public",
         "title": "Проверенная заметка",
         "body": "Заметка с проверенным источником.",
         "source": {

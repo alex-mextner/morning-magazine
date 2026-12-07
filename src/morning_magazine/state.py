@@ -94,6 +94,24 @@ def print_command(profile, row):
     ]
 
 
+def skip_unsubmitted(connection, profile, day, receipt):
+    connection.execute("BEGIN IMMEDIATE")
+    prior = connection.execute(
+        "SELECT status,content_hash,pdf FROM editions WHERE profile=? AND day=?",
+        (profile, day),
+    ).fetchone()
+    if prior and prior["status"] in ("reserved", "submitted", "uncertain"):
+        connection.rollback()
+        raise IssueError("Edition crossed the print boundary and is immutable")
+    if prior:
+        replacement = {**receipt, "superseded_edition": dict(prior)}
+        connection.execute(
+            "UPDATE editions SET status='skipped',receipt=? WHERE profile=? AND day=?",
+            (json.dumps(replacement, ensure_ascii=False), profile, day),
+        )
+    connection.commit()
+
+
 def print_window(profile, day, now):
     zone = ZoneInfo(profile.get("timezone", "Europe/Belgrade"))
     now = (now or datetime.now(zone)).astimezone(zone)
@@ -114,8 +132,9 @@ def ready_pdf(connection, profile, day):
         "SELECT * FROM editions WHERE profile=? AND day=?", (profile["id"], day)
     ).fetchone()
     if not row or row["status"] != "ready":
+        status = row["status"] if row else "missing"
         raise IssueError(
-            "No unsubmitted ready edition; drafts and uncertain jobs cannot print"
+            f"No unsubmitted ready edition (status={status}); drafts and uncertain jobs cannot print"
         )
     pdf_bytes = Path(row["pdf"]).read_bytes()
     if hashlib.sha256(pdf_bytes).hexdigest() != row["pdf_hash"]:
@@ -140,7 +159,12 @@ def cups_submit(argv, pdf_bytes, runner):
         output = output.decode("utf-8", errors="replace")
     match = re.search(r"request id is ([\w.-]+-\d+)", output)
     if result.returncode != 0 or not match:
-        raise IssueError("CUPS outcome uncertain")
+        detail = getattr(result, "stderr", b"") or b""
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace")
+        raise IssueError(
+            f"CUPS outcome uncertain (exit {result.returncode}): {detail[:1000]}"
+        )
     job_id = match.group(1)
     return job_id
 
@@ -160,6 +184,8 @@ def submit(connection, profile, day, dry_run=False, now=None, runner=None):
             "job_id": prior["job_id"],
             "dry_run": dry_run,
         }
+    if prior["status"] == "skipped":
+        return {"status": "skipped", "reason": "edition_skipped", "dry_run": dry_run}
     row, pdf_bytes = ready_pdf(connection, profile, day)
     if not dry_run and not window_open:
         raise IssueError("Outside today's print window; late catch-up is disabled")
@@ -201,11 +227,17 @@ def submit(connection, profile, day, dry_run=False, now=None, runner=None):
             "physical_print_confirmed": False,
         }
     except Exception as exc:
+        receipt = json.loads(row["receipt"])
+        receipt["print_failure"] = {
+            "type": type(exc).__name__,
+            "detail": str(exc)[:1500],
+            "at": now.isoformat(),
+        }
         connection.execute(
-            "UPDATE editions SET status='uncertain' WHERE profile=? AND day=?",
-            (profile["id"], day),
+            "UPDATE editions SET status='uncertain',receipt=? WHERE profile=? AND day=?",
+            (json.dumps(receipt, ensure_ascii=False), profile["id"], day),
         )
         connection.commit()
         raise IssueError(
-            f"Print outcome uncertain ({type(exc).__name__}); no automatic retry"
+            f"Print outcome uncertain ({type(exc).__name__}: {str(exc)[:1500]}); no automatic retry; inspect private SQLite receipt print_failure"
         ) from exc

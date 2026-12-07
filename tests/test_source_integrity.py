@@ -20,6 +20,7 @@ def story(**changes):
     result = {
         "id": "valid",
         "category": "ai",
+        "audience": "public",
         "title": "Проверенная заметка",
         "body": "Текст из проверенного источника.",
         "source": {

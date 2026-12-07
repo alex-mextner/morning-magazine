@@ -123,7 +123,17 @@ class ReliabilityTests(unittest.TestCase):
             return_value={"content": [{"type": "text", "text": "```json"}]},
         ):
             with self.assertRaisesRegex(IssueError, "editorial contract"):
-                editor.edit([], {})
+                editor.edit(
+                    [
+                        {
+                            "id": "one",
+                            "title": "Тест",
+                            "body": "Пример",
+                            "source": {"text": "Original"},
+                        }
+                    ],
+                    {},
+                )
 
     def test_ipp_requires_exact_attributes_and_no_scaling(self):
         with patch("morning_magazine.ipp.http.client.HTTPConnection") as transport:

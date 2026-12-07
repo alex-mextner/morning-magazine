@@ -83,24 +83,34 @@ def _validate_image(image, assets_root):
         for k in ("path", "credit", "rights")
     ):
         raise IssueError("Images require path, credit and rights")
-    root = Path(assets_root).resolve()
-    path = (root / image["path"]).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
-        raise IssueError("Image must exist inside the assets directory")
-    if path.stat().st_size > 10_000_000:
-        raise IssueError("Image exceeds 10 MB")
+    path = _image_path(image["path"], assets_root)
     _verify_image(path)
+
+
+def _image_path(filename, assets_root):
+    try:
+        root = Path(assets_root).resolve()
+        path = (root / filename).resolve()
+        present = path.is_relative_to(root) and path.is_file()
+        size = path.stat().st_size if present else 0
+    except (ValueError, OSError) as exc:
+        raise IssueError("Image asset path is invalid or unavailable") from exc
+    if not present:
+        raise IssueError("Image must exist inside the assets directory")
+    if size > 10_000_000:
+        raise IssueError("Image exceeds 10 MB")
+    return path
 
 
 def _verify_image(path):
     from PIL import Image
 
     try:
-        with Image.open(path) as image:
+        with Image.open(path, formats=("JPEG", "PNG", "WEBP")) as image:
             if image.width * image.height > 25_000_000:
                 raise IssueError("Image exceeds the pixel limit")
             image.verify()
-        with Image.open(path) as image:
+        with Image.open(path, formats=("JPEG", "PNG", "WEBP")) as image:
             image.load()
     except IssueError:
         raise
@@ -130,6 +140,42 @@ def _validate_chart(chart):
         _validate_chart_point(point)
 
 
+def validate_cover_meme(item):
+    if item["category"] != "meme":
+        return
+    image = item.get("image") or {}
+    if (
+        image.get("provenance") != "existing_published_meme"
+        or image.get("generated") is not False
+    ):
+        raise IssueError(
+            "Cover requires an existing published meme, never generated humor"
+        )
+    if (
+        image.get("rights_verified") is not True
+        or not isinstance(image.get("context"), str)
+        or not image["context"].strip()
+        or not item["source"].get("published_at")
+    ):
+        raise IssueError(
+            "Cover meme requires verified reuse rights, publication date and context"
+        )
+    source_url = image.get("source_url")
+    if not isinstance(source_url, str):
+        raise IssueError("Cover meme image source URL must be a string")
+    try:
+        source = urlsplit(source_url)
+    except ValueError as exc:
+        raise IssueError("Cover meme image source URL is malformed") from exc
+    if (
+        source.scheme not in ("http", "https")
+        or not source.netloc
+        or source.username
+        or source.password
+    ):
+        raise IssueError("Cover meme requires its original public image source URL")
+
+
 def _finite_number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -150,6 +196,23 @@ def _validate_selection_fields(item):
         raise IssueError("page must be an integer from 1 through 4")
 
 
+def _validate_flags(item):
+    for name in (
+        "copy_locked",
+        "forecast_change",
+        "official_alert",
+        "material",
+        "occurred",
+        "direct_relevance",
+        "verified",
+    ):
+        if name in item and not isinstance(item[name], bool):
+            raise IssueError(f"{name} must be boolean")
+    alert = item.get("weather_alert", False)
+    if not isinstance(alert, bool) and not (isinstance(alert, str) and alert.strip()):
+        raise IssueError("weather_alert must be boolean or a nonempty string")
+
+
 def _validate_timestamps(item):
     for fields, names in (
         (item, ("event_at", "due_at")),
@@ -166,11 +229,13 @@ def validate_item(item, assets_root):
     _validate_text(item)
     _validate_source(item)
     _validate_selection_fields(item)
+    _validate_flags(item)
     _validate_timestamps(item)
     if item.get("image"):
         _validate_image(item["image"], assets_root)
     if item.get("chart"):
         _validate_chart(item["chart"])
+    validate_cover_meme(item)
     return item
 
 
@@ -181,7 +246,7 @@ def _common_rejection(item, profile, enabled, ids, events):
     category = item["category"]
     if category not in enabled or not enabled[category].get("enabled", True):
         return "section disabled"
-    if item.get("audience", "personal") not in ("public", profile["id"], "personal"):
+    if item.get("audience") not in ("public", profile["id"]):
         return "different audience"
     return None
 
@@ -210,6 +275,8 @@ def _exceptional_rejection(item):
 
 
 def _weather_rejection(item, profile):
+    if item.get("forecast_change") is True:
+        return None
     if not item.get("weather_alert") and abs(
         item.get("temperature_delta_c", 0)
     ) < profile.get("weather_delta_c", 6):
@@ -258,15 +325,104 @@ def _rank(item, enabled):
     )
 
 
-def _apply_budget(selected, profile):
+POOL_TARGETS = {
+    "personal": 30,
+    "technology": 25,
+    "local_culture": 20,
+    "work": 15,
+    "home": 10,
+}
+POOL_CATEGORIES = {
+    "friends": "personal",
+    "family": "personal",
+    "personal": "personal",
+    "ai": "technology",
+    "technology": "technology",
+    "local": "local_culture",
+    "culture": "local_culture",
+    "design": "local_culture",
+    "maker": "local_culture",
+    "reading": "local_culture",
+    "agents": "work",
+    "work": "work",
+    "home": "home",
+    "pets": "home",
+    "weather": "home",
+    "politics": "local_culture",
+    "science": "technology",
+    "spacex": "technology",
+    "tesla": "technology",
+}
+
+
+def item_pool(item, profile):
+    return (
+        profile.get("sections", {})
+        .get(item["category"], {})
+        .get("pool", POOL_CATEGORIES.get(item["category"], "local_culture"))
+    )
+
+
+def _pool_targets(profile):
+    configured = profile.get("editorial_targets", {})
+    if not isinstance(configured, dict):
+        raise IssueError("Editorial targets must be an object")
+    targets = {**POOL_TARGETS, **configured}
+    if any(not _finite_number(weight) or weight <= 0 for weight in targets.values()):
+        raise IssueError("Editorial targets must be finite positive numbers")
+    return targets
+
+
+def _topic_pools(items, profile):
+    pools, cover, exceptional = {}, [], []
+    for item in items:
+        if item["category"] == "meme":
+            cover.append(item)
+        elif (
+            item["category"] in ("politics", "science", "spacex", "tesla")
+            and item.get("importance", 0) >= 95
+        ):
+            exceptional.append(item)
+        else:
+            pool = item_pool(item, profile)
+            if not isinstance(pool, str) or not pool:
+                raise IssueError("Editorial pool must be a nonempty name")
+            pools.setdefault(pool, []).append(item)
+    return pools, cover, exceptional
+
+
+def balanced_items(items, profile):
+    """Reserve topic opportunities before any volume-limited candidate cutoff."""
+    targets = _pool_targets(profile)
+    pools, cover, exceptional = _topic_pools(items, profile)
+    counts = {pool: 0 for pool in pools}
+    result = cover[:1] + exceptional
+    while pools:
+        pool = min(
+            pools,
+            key=lambda name: (
+                counts[name] / targets.get(name, 10),
+                -targets.get(name, 10),
+                name,
+            ),
+        )
+        result.append(pools[pool].pop(0))
+        counts[pool] += 1
+        if not pools[pool]:
+            del pools[pool]
+    return result + cover[1:]
+
+
+def budget_items(selected, profile):
+    """Apply edition space limits to already ranked, eligible items."""
     result, rejected, counts = [], [], {}
     enabled = profile.get("sections", {})
-    for item in selected:
+    for item in balanced_items(selected, profile):
         category = item["category"]
         counts[category] = counts.get(category, 0) + 1
         cap = 1 if category == "meme" else enabled[category].get("max_items", 4)
-        if counts[category] > cap or len(result) >= profile.get("max_items", 12):
-            rejected.append({"id": item["id"], "reason": "edition space budget"})
+        if counts[category] > cap or len(result) >= profile.get("max_items", 8):
+            rejected.append(rejected_item(item, "edition space budget"))
         else:
             result.append(item)
     return result, rejected
@@ -287,14 +443,47 @@ def rejected_item(item, reason):
     return {**result, "reason": reason}
 
 
-def select_items(items, profile, now, seen=(), demo=False, assets_root="."):
+def _validate_candidate_limit(value):
+    if value is not None and (type(value) is not int or not 1 <= value <= 16):
+        raise IssueError("Editorial candidate limit must be an integer from 1 to 16")
+
+
+def _event_aliases(profile):
+    aliases = profile.get("event_aliases", {})
+    if not isinstance(aliases, dict):
+        raise IssueError("Event aliases must map source URLs to event IDs")
+    for url, identity in aliases.items():
+        if (
+            not isinstance(url, str)
+            or not isinstance(identity, str)
+            or not identity.strip()
+        ):
+            raise IssueError(
+                "Event aliases require source URL strings and nonempty event IDs"
+            )
+        try:
+            parsed = urlsplit(url)
+        except ValueError as exc:
+            raise IssueError("Event alias source URL is malformed") from exc
+        if parsed.scheme not in ("http", "https", "tg") or not parsed.netloc:
+            raise IssueError("Event alias requires an absolute source URL")
+    return aliases
+
+
+def select_items(
+    items, profile, now, seen=(), demo=False, assets_root=".", candidate_limit=None
+):
+    _validate_candidate_limit(candidate_limit)
+    aliases = _event_aliases(profile)
     selected, rejected = [], []
-    ids, events = set(), set(seen)
+    ids, events = set(), {aliases.get(event, event) for event in seen}
     enabled = profile.get("sections", {})
     max_age = timedelta(hours=profile.get("max_age_hours", 48))
     for original in items:
         try:
             item = validate_item(original, assets_root)
+            if item["source"]["url"] in aliases:
+                item = {**item, "event_id": aliases[item["source"]["url"]]}
             reason = _rejection(item, profile, now, enabled, ids, events, max_age, demo)
             if not reason:
                 _rank(item, enabled)
@@ -309,6 +498,13 @@ def select_items(items, profile, now, seen=(), demo=False, assets_root="."):
         events.add(event_key)
         selected.append(item)
     selected.sort(key=lambda item: _rank(item, enabled))
-    result, budget_rejections = _apply_budget(selected, profile)
+    selected = balanced_items(selected, profile)
+    if candidate_limit is not None:
+        rejected.extend(
+            rejected_item(item, "editorial candidate limit")
+            for item in selected[candidate_limit:]
+        )
+        return selected[:candidate_limit], rejected
+    result, budget_rejections = budget_items(selected, profile)
     rejected.extend(budget_rejections)
     return result, rejected

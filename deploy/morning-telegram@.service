@@ -1,0 +1,12 @@
+[Unit]
+Description=Collect selected Telegram evidence for Morning Magazine %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Europe/Belgrade
+EnvironmentFile=-%h/.config/morning-magazine/private.env
+ExecStart=%h/.local/share/morning-magazine/venv/bin/python -m morning_magazine.telegram_intake --config %h/.config/morning-magazine/%i-telegram.json --output %h/.config/morning-magazine/%i-telegram-events.json --state %h/.local/share/morning-magazine/telegram/%i
+TimeoutStartSec=18min
+NoNewPrivileges=true

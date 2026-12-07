@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from . import collectors, editor, ipp, layout, state, live_sources
 from .content import (
     IssueError,
+    budget_items,
     digest,
     load_json,
     rejected_item,
@@ -54,7 +55,9 @@ def build_payload(args, profile, now, assets):
     payload = (
         collectors.json_payload(args.input)
         if args.input
-        else collectors.collect(profile, Path(args.profile).parent)
+        else collectors.collect(
+            profile, Path(args.profile).parent, assets_root=assets, now=now
+        )
     )
     validate_payload(payload, args, profile)
     if args.live:
@@ -80,13 +83,79 @@ def cache_json(path, value):
     temporary.replace(path)
 
 
-def editorial_response(cache, key, selected, profile, now):
+def frozen_payload(args, profile, now, assets, day):
+    if not args.edit:
+        return build_payload(args, profile, now, assets), now
+    explicit_input = Path(args.input).resolve() if args.input else None
+    identity = {
+        "date": day,
+        "profile": profile,
+        "input": str(explicit_input) if explicit_input else None,
+        "input_content": digest(load_json(explicit_input)) if explicit_input else None,
+        "live": bool(args.live),
+        "demo": bool(args.demo),
+        "assets": str(assets),
+    }
+    key = digest(identity)
+    folder = Path(args.output).resolve() / ".source-cache"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = folder / (key + ".json")
+    if path.exists():
+        snapshot = load_json(path)
+        if snapshot.get("identity") != identity:
+            raise IssueError("Frozen source identity does not match this build")
+        payload = snapshot["payload"]
+        validate_payload(payload, args, profile)
+        return payload, datetime.fromisoformat(snapshot["collected_at"])
+    payload = build_payload(args, profile, now, assets)
+    cache_json(
+        path,
+        {"identity": identity, "collected_at": now.isoformat(), "payload": payload},
+    )
+    return payload, now
+
+
+def prepare_editorial_request(cache, key, selected, profile, now, context=None):
+    prompt = editor._editorial_prompt(selected, profile)
+    request = {
+        "schema": "morning-magazine/editorial-request@1",
+        "cache_key": key,
+        "model": profile.get("model", "claude-sonnet-5-5"),
+        "max_tokens": 12000,
+        "prompt": prompt,
+        "items": selected,
+        "selection": context if context is not None else selected,
+        "created_at": now.isoformat(),
+    }
+    request["request_digest"] = digest(request)
+    path = cache / (key + ".request.json")
+    if path.exists():
+        saved = load_json(path)
+        stored_digest = saved.pop("request_digest", None)
+        if stored_digest != digest(saved):
+            raise IssueError("Saved editorial request digest does not match")
+        if any(
+            saved.get(field) != request[field]
+            for field in ("cache_key", "model", "prompt", "max_tokens")
+        ):
+            raise IssueError(
+                "Saved editorial request does not match its cache identity"
+            )
+    return prompt, path, request
+
+
+def editorial_response(cache, key, selected, profile, now, context=None):
     raw, attempted = cache / (key + ".response.json"), cache / (key + ".attempt")
     retry_after = cache / (key + ".retry-after")
+    prompt, request_path, request = prepare_editorial_request(
+        cache, key, selected, profile, now, context
+    )
     if raw.exists():
         return load_json(raw), raw
     editor.check_retry_after(retry_after, now)
     editor.require_api_key(profile)
+    if not request_path.exists():
+        cache_json(request_path, request)
     try:
         with attempted.open("x") as stream:
             stream.write(now.isoformat())
@@ -95,9 +164,7 @@ def editorial_response(cache, key, selected, profile, now):
             f"Editorial outcome is uncertain; inspect {attempted} before another billed call"
         ) from exc
     try:
-        response = editor.anthropic(
-            editor._editorial_prompt(selected, profile), profile
-        )
+        response = editor.anthropic(prompt, profile, max_tokens=12000)
     except editor.ProviderRejected as exc:
         editor.record_retry_after(retry_after, exc, now)
         attempted.unlink()
@@ -106,31 +173,40 @@ def editorial_response(cache, key, selected, profile, now):
     return response, raw
 
 
-def edit_cached(args, profile, selected, day, now):
+def edit_cached(args, profile, selected, day, now, rejected=None):
     if not args.edit:
         return selected, None
+    editable = editor.editable_items(selected)
+    if not editable:
+        return selected, {}
     cache = Path(args.output).resolve() / ".edit-cache"
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     key = digest(
         {
             "date": day,
-            "prompt": editor._editorial_prompt(selected, profile),
-            "model": profile.get("model"),
+            "prompt": editor._editorial_prompt(editable, profile),
+            "model": profile.get("model", "claude-sonnet-5-5"),
+            "locked_quotes": sum(
+                bool(item.get("quote"))
+                for item in selected
+                if editor.copy_is_locked(item)
+            ),
         }
     )
     saved = cache / (key + ".json")
-    if saved.exists():
-        prior = load_json(saved)
-        return prior["items"], prior["usage"]
-    response, raw = editorial_response(cache, key, selected, profile, now)
+    response, raw = editorial_response(cache, key, editable, profile, now, selected)
     try:
-        selected, usage = editor.edit(selected, profile, response=response)
+        # Reapply cached copy to current immutable metadata, including locked items.
+        completed, usage = editor.edit(
+            selected, profile, response=response, rejected=rejected
+        )
+        edited = editor.editable_items(completed)
     except IssueError as exc:
         raise IssueError(
             f"Editorial contract failed; inspect saved response {raw}"
         ) from exc
-    cache_json(saved, {"items": selected, "usage": usage})
-    return selected, usage
+    cache_json(saved, {"items": edited, "usage": usage})
+    return completed, usage
 
 
 def validate_copy(selected, assets, demo):
@@ -178,7 +254,15 @@ def no_stories(rejected, profile, day, payload):
         "date": day,
         "rejected": rejected,
         "collection_failures": payload.get("collection_failures", []),
+        "collector_receipts": payload.get("collector_receipts", []),
+        "usage": payload.get("editorial_usage"),
     }
+
+
+def skip_build(connection, rejected, profile, day, payload):
+    result = no_stories(rejected, profile, day, payload)
+    state.skip_unsubmitted(connection, profile["id"], day, result)
+    return result
 
 
 def printable_items(selected, rejected, profile, editing):
@@ -188,12 +272,90 @@ def printable_items(selected, rejected, profile, editing):
     printable = []
     for item in selected:
         try:
-            layout.check_glyphs([item], profile, include_copy=not editing)
+            layout.check_glyphs(
+                [item],
+                profile,
+                include_copy=not editing or editor.copy_is_locked(item),
+            )
         except IssueError as exc:
             rejected.append(rejected_item(item, f"invalid item: {exc}"))
         else:
             printable.append(item)
     return printable
+
+
+def production_items(selected, rejected, profile, assets, demo):
+    result = []
+    for item in selected:
+        try:
+            validate_copy([item], assets, demo)
+            layout.check_glyphs([item], profile, include_copy=True)
+        except IssueError as exc:
+            rejected.append(rejected_item(item, f"invalid item: {exc}"))
+        else:
+            result.append(item)
+    return result
+
+
+def publication_lint(args, selected, rejected, profile, day):
+    if args.draft or args.demo:
+        return {"skipped": "explicit draft"}
+    try:
+        return editor.lint(selected, profile)
+    except editor.LintFailure as exc:
+        folder = Path(args.output).resolve() / profile["id"] / "failed"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = folder / f"{day}-{digest(selected)[:12]}-lint.json"
+        cache_json(
+            path,
+            {
+                "status": "failed",
+                "stage": "textlint",
+                "items": selected,
+                "rejected": rejected,
+                "lint": {"complete": False, "articles": exc.articles},
+                "error": str(exc),
+            },
+        )
+        raise IssueError(
+            f"TextLint blocked publication; private diagnostics: {path}"
+        ) from exc
+
+
+def selection_receipt(items):
+    return [
+        {
+            "id": item["id"],
+            "category": item["category"],
+            "reason": "eligible source; topic-balanced selection; complete copy fits",
+            "exceptional_override": item["category"]
+            in ("politics", "science", "spacex", "tesla")
+            and item.get("importance", 0) >= 95,
+        }
+        for item in items
+    ]
+
+
+def fit_for_publication(args, selected, rejected, profile, day, assets):
+    fitted, deferred = layout.fit_items(selected, profile, assets)
+    rejected.extend(deferred)
+    if fitted:
+        return fitted
+    folder = Path(args.output).resolve() / profile["id"] / "failed"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = folder / f"{day}-{digest(selected)[:12]}-layout.json"
+    cache_json(
+        path,
+        {
+            "status": "failed",
+            "stage": "layout",
+            "items": selected,
+            "rejected": rejected,
+        },
+    )
+    raise IssueError(
+        f"No complete stories fit the edition; private diagnostics: {path}"
+    )
 
 
 def build(args, profile):
@@ -210,21 +372,31 @@ def build(args, profile):
         else Path(args.output) / "sources" / profile["id"]
     )
     assets = Path(args.assets or default_assets).resolve()
-    payload = build_payload(args, profile, now, assets)
+    payload, collected_at = frozen_payload(args, profile, now, assets, day)
     seen = state.seen_events(connection, profile["id"], day)
     selected, rejected = select_items(
-        payload.get("items", []), profile, now, seen, demo=args.demo, assets_root=assets
+        payload.get("items", []),
+        profile,
+        collected_at,
+        seen,
+        demo=args.demo,
+        assets_root=assets,
+        candidate_limit=(
+            profile.get("editorial_candidate_limit", 16) if args.edit else None
+        ),
     )
     selected = printable_items(selected, rejected, profile, args.edit)
     if not selected:
-        return no_stories(rejected, profile, day, payload)
-    selected, usage = edit_cached(args, profile, selected, day, now)
-    validate_copy(selected, assets, args.demo)
-    lint = (
-        {"skipped": "explicit draft"}
-        if args.draft or args.demo
-        else editor.lint(selected, profile)
-    )
+        return skip_build(connection, rejected, profile, day, payload)
+    selected, usage = edit_cached(args, profile, selected, day, now, rejected)
+    payload["editorial_usage"] = usage
+    selected = production_items(selected, rejected, profile, assets, args.demo)
+    selected, budget_rejections = budget_items(selected, profile)
+    rejected.extend(budget_rejections)
+    if not selected:
+        return skip_build(connection, rejected, profile, day, payload)
+    selected = fit_for_publication(args, selected, rejected, profile, day, assets)
+    lint = publication_lint(args, selected, rejected, profile, day)
     draft = bool(args.draft or args.demo)
     receipt = {
         "profile": profile["id"],
@@ -234,11 +406,13 @@ def build(args, profile):
         "items": selected,
         "rejected": rejected,
         "collection_failures": payload.get("collection_failures", []),
+        "collector_receipts": payload.get("collector_receipts", []),
         "lint": lint,
         "usage": usage,
         "research_usage": payload.get("research_usage"),
         "research_cached": payload.get("research_cached"),
         "prepared_at": now.isoformat(),
+        "selection": selection_receipt(selected),
     }
     content_hash = digest(
         {"profile": profile, "date": day, "items": selected, "draft": draft}
@@ -337,12 +511,16 @@ def dispatch(args, profile):
     if args.command == "build":
         emit(build(args, profile))
     elif args.command == "collect":
-        result = collectors.collect(profile, Path(args.profile).parent)
+        now = datetime.now(ZoneInfo(profile.get("timezone", "Europe/Belgrade")))
+        assets = args.assets or Path(args.output).parent
+        result = collectors.collect(
+            profile, Path(args.profile).parent, assets_root=assets, now=now
+        )
         if args.live:
             live = live_sources.collect_live(
                 profile,
-                datetime.now(ZoneInfo(profile.get("timezone", "Europe/Belgrade"))),
-                args.assets or Path(args.output).parent,
+                now,
+                assets,
             )
             result["items"].extend(live["items"])
             result["collection_failures"].extend(live["collection_failures"])

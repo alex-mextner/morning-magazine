@@ -8,16 +8,17 @@ The engine is public. Actual profiles, conversations, credentials, source archiv
 
 - JSON events and public RSS/Atom with original text, author, source URL and publication time.
 - Optional Anthropic web-search discovery, followed by fetching real primary pages. Search prose never becomes evidence. Missing publication dates, stale pages and incomplete extraction are rejected.
-- Separate reader profiles, section priorities, audience checks and duplicate suppression across editions.
+- Separate reader profiles, topic pools before candidate ranking, audience checks and duplicate suppression across editions.
 - Event rules for verified agent results, due pet reminders, changed weather and exceptional politics/science/SpaceX/Tesla. Empty sections produce no heading or filler.
-- Optional Russian copy editing with a measured layout budget (40 words with a photo, 80 without; at most eight stories by default). Exact quotes are preserved separately and must occur in original source text.
+- Optional Russian copy editing with room for substantive reporting (up to 160 words with a photo, 220 without; at most eight stories by default). Exact quotes are preserved separately and must occur in original source text.
 - Real TextLint gate per article: `text-lint/report@1`, accepted verdict, all four engines complete, Laya not truncated. Quotes are excluded from rewriting.
-- Deterministic ReportLab PDF: two columns, body at least 9.5 pt, credited images, exact quotes and numeric charts. Overflow fails instead of shrinking or clipping.
+- Deterministic ReportLab PDF: two columns, body at least 9.5 pt, credited images, exact quotes and numeric charts. Long paragraphs can continue into the second column on the same page. Whole stories that cannot fit are deferred with reasons before TextLint, never clipped or reduced to smaller type.
+- Existing, attributable and reusable topical memes may appear on the cover only. Generated humor, unverified images and a separate meme rubric are rejected.
 - Four A5 reader pages and two A4 landscape print pages, imposed `4|1`, `2|3`. Extracted PDF text must contain every article.
 - Direct IPP without CUPS: expected UUID, capabilities and Validate-Job. CUPS remains optional.
 - SQLite reservation before printing. Uncertain responses and crashes cannot automatically submit a duplicate.
 
-Instagram, Threads and Telegram collectors are **not implemented**. Existing authorized collectors can write the [event contract](docs/event-contract.md). No accounts or friendships are guessed. Actual weather/pet feeds also require a collector; selection rules already exist.
+Instagram and Threads collectors are **not implemented**. Telegram intake requires an explicit account and peer allowlist; no friendships are guessed. Other authorized collectors, including pet reminders and verified agent results, can write the [event contract](docs/event-contract.md).
 
 ## Install and preview
 
@@ -43,7 +44,8 @@ The optional `editorial_brief` profile field supplies the reader's tone and inte
 `textlint_command` is an argv array, run without a shell. One article is sent via stdin. A trusted SSH wrapper may run TextLint on another owned computer. The default is `text-lint check --lang ru --profile prose --format json`.
 
 ```sh
-morning-magazine collect --profile /private/ultra.json --output /private/events.json
+morning-magazine collect --profile /private/ultra.json \
+  --assets /private/assets --output /private/events.json
 morning-magazine collect --profile /private/ultra.json --live \
   --assets /private/assets --output /private/events.json
 morning-magazine build --profile /private/ultra.json \
@@ -53,7 +55,9 @@ morning-magazine build --profile /private/ultra.json \
 
 `--live` explicitly enables billed primary-source discovery; `--edit` enables billed Russian editing. `build --live --edit` combines discovery with configured JSON/RSS sources. Source images are optional (`download_source_images: true`), privately stored and credited. Rights metadata is recorded, not invented.
 
-Search is cached by day/query/model; editing by day/input/model. Raw editorial responses are stored privately before contract validation, so a parser correction can reuse a paid response. An uncertain attempt without a saved response blocks another charge. A complete HTTP rejection releases the attempt while preserving Retry-After; there is no automatic retry loop. `--draft` skips TextLint and cannot become ready. Invalid stories are rejected individually with reasons; no remaining valid story, required collection failures and malformed documents block publication. A valid input with no eligible stories returns `skipped` with exit 0. Provider and TextLint failures remain errors.
+Search is cached by day/query/model; editing by day/editorial input/model. A successful source intake for an edited build is frozen privately by local date, profile and input configuration, including its collection time. Restarting that build reuses the same sources and selection time instead of fetching changing pages and causing another editorial charge. Changing an explicit input document creates a distinct snapshot. The exact candidate items, locked context, prompt, resolved model and output limit are saved privately before the editorial call; raw responses are saved before contract validation. Request digests are checked on replay. A parser correction can reuse a response only under its original input identity. Legacy responses without request snapshots retain that limitation; new inputs are never presented as the original request.
+
+Cached copy is applied to the current item: corrected image credits, chart values, audience, event identity and supplied quotes are never replaced by stale metadata. An uncertain attempt without a saved response blocks another charge. A complete HTTP rejection releases the attempt while preserving Retry-After; there is no automatic retry loop. `--draft` skips TextLint and cannot become ready. Invalid stories, including invalid edited copy, are rejected individually with reasons. A response containing unique known candidate IDs may omit other candidates; those are recorded as `invalid item: no editorial response`, never as an invented editorial decision. Duplicate or unknown response IDs still block the contract. No remaining valid story, required collection failures and malformed documents block publication. A valid input with no eligible stories returns `skipped` with exit 0. Provider and TextLint failures remain errors. A TextLint failure saves private copy and reports under the profile's `failed` output folder; no ready edition is created.
 
 ## Printer and schedule
 
@@ -75,6 +79,16 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 The suite covers quote fidelity, editorial rules, duplicates, audiences, actual TextLint schema/engine completion, truncation, PDF text/pages/imposition, overflow, IPP decoding, reservation before transport, uncertain retries, late printing and billed-call caching. Provider and print transports are mocked in unit tests; deployment must separately verify the actual environment.
 
-Source grounding is not a universal fact checker: context and causal claims still need editorial evaluation. Next work includes authorized social collectors, actual home/weather/pet feeds, local preview/archive UI, feedback and printer calibration.
+With `--edit`, up to 16 eligible stories enter one editorial request before the section limits are applied. The model can return `omit: true` with a short reason when a story conflicts with the reader brief. Omissions stay in the receipt; an all-omitted issue skips without printing. `editorial_candidate_limit` may lower the pool to 1–16; the final profile and section budgets still limit the printed issue.
 
-Every operational CLI run reports a private diagnostics file under `/tmp`. The log records stages, errors, duration and return status, excluding API keys and article contents; stdout stays machine-readable JSON. Do not use temporary logs as a permanent archive.
+Candidate selection starts from separate personal, technology, local/culture, verified work and home pools. Their default relative targets are 30/25/20/15/10, configurable through `editorial_targets`. Empty pools redistribute space without inventing stories. Exceptional completed events with importance at least 95 may lead the issue; the receipt records that override. Final receipts include per-story page/column placement and actual topic area shares. These measured shares can differ from selection targets because real articles have different lengths.
+
+For web discovery beyond the default technical sources, configure `research_domains` together with `research_categories`, an explicit domain-to-category mapping. A local source is not silently labelled as AI. A mapping selects the topic; the normal date, evidence, audience and event checks still apply.
+
+When several verified source URLs describe the same event, `event_aliases` can map those exact URLs to one canonical event ID. Selection applies that identity to JSON, RSS and live sources, including URL keys from earlier printed editions. The first eligible report wins; its original URL, attribution and evidence remain intact. The mapping must reflect a verified shared event, not merely similar headlines.
+
+Optional adapters now include [dated RSS article and image intake](docs/rss-followup.md), [material forecast changes](docs/weather-followup.md), and an account-pinned, read-only [Telegram intake](docs/telegram-intake.md). Telegram runs at 03:00 before the 03:30 build when its separately installed timer is enabled. Its selections are reports from the named source; linked primary articles are not automatically verified.
+
+Source grounding is not a universal fact checker: context and causal claims still need editorial evaluation. Instagram, Threads and real pet/agent feeds still require authorized source wiring. Local preview/archive UI, reader feedback and printer calibration remain future work.
+
+Every operational CLI run reports a private diagnostics file under `/tmp`. The log records stages, error types, duration and return status, excluding API keys and article contents; stdout stays machine-readable JSON. Do not use temporary logs as a permanent archive.

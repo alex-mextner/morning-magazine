@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import editor
 from .collectors import CheckedRedirect, public_url
-from .content import IssueError, digest, timestamp
+from .content import IssueError, balanced_items, digest, timestamp
 
 DEFAULT_DOMAINS = (
     "anthropic.com",
@@ -54,6 +54,7 @@ class Article(HTMLParser):
         super().__init__()
         self.depth = 0
         self.article_depth = None
+        self.ignored_article_depth = None
         self.capture_kind = None
         self.finished = False
         self.skip = 0
@@ -62,14 +63,22 @@ class Article(HTMLParser):
         self.image = None
         self.h1 = False
         self.title_finished = False
+        self.body_started = False
         self.ld = False
         self.ld_text = []
 
     def _start_capture(self, tag):
-        if self.finished or self.skip:
+        if self.finished or self.skip or self.ignored_article_depth is not None:
             return
-        if tag == "article" and self.capture_kind != "article":
+        if tag == "article":
+            if self.article_depth is not None and (
+                self.capture_kind == "article" or self.h1 or self.body_started
+            ):
+                self.ignored_article_depth = self.depth
+                return
             self.text = []
+            if not self.title_finished:
+                self.dates = []
             self.article_depth, self.capture_kind = self.depth, "article"
         elif tag == "main" and self.article_depth is None:
             self.article_depth, self.capture_kind = self.depth, "main"
@@ -97,6 +106,14 @@ class Article(HTMLParser):
         if tag in ("article", "main"):
             self.depth += 1
         self._start_capture(tag)
+        if self.ignored_article_depth is not None:
+            return
+        if (
+            tag in ("p", "ul", "ol", "blockquote", "table")
+            and self.title_finished
+            and not self.skip
+        ):
+            self.body_started = True
         if (
             tag == "h1"
             and not self.title_finished
@@ -111,7 +128,18 @@ class Article(HTMLParser):
             self.ld_text = []
         self._metadata(tag, attrs)
 
+    def _end_ignored_article(self, tag):
+        if self.ignored_article_depth is None:
+            return False
+        if tag in ("article", "main"):
+            if tag == "article" and self.depth == self.ignored_article_depth:
+                self.ignored_article_depth = None
+            self.depth = max(0, self.depth - 1)
+        return True
+
     def handle_endtag(self, tag):
+        if self._end_ignored_article(tag):
+            return
         if tag == "script" and self.ld:
             try:
                 if not self.finished and self.skip == 1:
@@ -144,6 +172,8 @@ class Article(HTMLParser):
                 self._dates(child)
 
     def handle_data(self, data):
+        if self.ignored_article_depth is not None:
+            return
         if self.ld:
             self.ld_text.append(data)
         if self.skip:
@@ -234,6 +264,30 @@ def published_time(values, profile, now):
     return published
 
 
+def source_category(url, profile):
+    categories = profile.get("research_categories", {})
+    if not isinstance(categories, dict) or any(
+        not isinstance(domain, str)
+        or not domain
+        or not isinstance(category, str)
+        or not category
+        for domain, category in categories.items()
+    ):
+        raise IssueError("Research categories must map explicit domains to topic names")
+    matched = [
+        (len(domain), category)
+        for domain, category in categories.items()
+        if allowed(url, [domain])
+    ]
+    if matched:
+        return max(matched)[1]
+    if profile.get("research_domains") and not allowed(url, DEFAULT_DOMAINS):
+        raise IssueError(
+            "Non-technical research source requires an explicit research_categories mapping"
+        )
+    return "ai"
+
+
 def candidate(url, domains, profile, now):
     data, final_url, content_type = fetch(url)
     if not allowed(final_url, domains) or content_type not in (
@@ -243,6 +297,7 @@ def candidate(url, domains, profile, now):
         raise IssueError("Source redirected outside official domains or is not HTML")
     parser = Article()
     parser.feed(data.decode("utf-8", errors="replace"))
+    parser.close()
     published = published_time(
         parser.primary_dates or parser.structured_dates or parser.dates, profile, now
     )
@@ -253,7 +308,7 @@ def candidate(url, domains, profile, now):
     identity = hashlib.sha256(final_url.encode()).hexdigest()[:20]
     item = {
         "id": identity,
-        "category": "ai",
+        "category": source_category(final_url, profile),
         "title": title[:300],
         "body": original[:800],
         "source": {
@@ -326,10 +381,18 @@ def collect_live(profile, now, assets_root):
             "research_cached": False,
         }
     domains = profile.get("research_domains", DEFAULT_DOMAINS)
-    items, failures = [], []
+    items, failures, sources = [], [], []
     for url in result_urls(response):
         if not allowed(url, domains):
             continue
+        try:
+            sources.append({"category": source_category(url, profile), "url": url})
+        except IssueError as exc:
+            failures.append(
+                {"url": url, "stage": "candidate", "error": str(exc), "optional": True}
+            )
+    for source in balanced_items(sources, profile)[:16]:
+        url = source["url"]
         if len(items) >= profile.get("live_max_items", 6):
             break
         try:
