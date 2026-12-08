@@ -26,8 +26,10 @@ model](https://gorse.io/docs/concepts/data-source) and
   at most twelve approved articles; additional selections remain queued. The
   confirmation lists both counts and all included and remaining headlines.
   Long lists are chunked once per selection snapshot; repeated assembly requests
-  reuse those deliveries. A saved selection receives a renewed control when its
-  old buttons expire, even if there are no new recommendations that day.
+  reuse those deliveries. A saved selection receives renewed article-specific undo controls and assembly
+  access when its old buttons expire, even if there are no new recommendations.
+  Renewed article controls share the digest card limit with fresh candidates;
+  preparing another digest while those controls are pending does not duplicate them.
 
 Changing a choice cancels an affected edition that has not yet been claimed for
 delivery. The other choices remain available for a new assembly. Once the PDF is

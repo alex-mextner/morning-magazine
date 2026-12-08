@@ -86,6 +86,18 @@ def selection_summary(included, remaining):
     return counts + "\nПолные списки материалов стоят в очереди на отправку.", chunks
 
 
+def _card_text(row):
+    card, item = row["card"], row["item"]
+    text = (
+        card["title"] + "\n\n" + card["summary"] + "\n\n"
+        + item["source"]["author"] + "\n"
+        + item["source"].get("permalink", item["source"]["url"])
+    )
+    if row["revision"] > 1:
+        text += "\nОбновлённый материал"
+    return text
+
+
 def _seed_weight(features, seeds):
     weak = 0
     for seed in seeds:
@@ -443,46 +455,46 @@ class Store:
         )
         return envelope
 
+    def _active_control(self, profile_id, candidate, now):
+        return self.db.execute(
+            "SELECT 1 FROM deliveries WHERE profile=? AND candidate IS ? AND expires_at>? AND state NOT IN ('failed','expired') LIMIT 1",
+            (profile_id, candidate, int(now.timestamp())),
+        ).fetchone()
+
+    def _renew_selection_controls(self, profile, now, limit, batch):
+        result = []
+        for selected in self.selected(profile["id"]):
+            if len(result) >= limit:
+                break
+            if self._active_control(profile["id"], selected["id"], now):
+                continue
+            row = self.candidate(profile["id"], selected["id"])
+            text = _card_text(row)
+            notice = "\n\nМатериал из сохранённой подборки."
+            if len((text + notice).encode("utf-16-le")) // 2 <= 3500:
+                text += notice
+            result.append(self._delivery(profile, now, batch, text, UNDO, row["id"]))
+        return result
+
     def prepare_digest(self, profile, now, limit=10):
         rows = self.ranked(profile, now, limit)
-        if not rows:
-            active = self.db.execute(
-                "SELECT 1 FROM deliveries WHERE profile=? AND candidate IS NULL AND expires_at>? AND state NOT IN ('failed','expired') LIMIT 1",
-                (profile["id"], int(now.timestamp())),
-            ).fetchone()
-            if self.selected(profile["id"]) and not active:
-                with self.db:
-                    return [
-                        self._delivery(
-                            profile,
-                            now,
-                            "selection-access:" + str(uuid.uuid4()),
-                            "Ваши выбранные материалы сохранены. Кнопка позволяет собрать выпуск или проверить состояние уже начатой сборки. Печать приостановлена.",
-                            ASSEMBLE,
-                        )
-                    ]
-            return []
-        result, batch = [], str(uuid.uuid4())
+        batch = str(uuid.uuid4())
         with self.db:
-            for ranked in rows:
+            result = self._renew_selection_controls(profile, now, limit, batch)
+            for ranked in rows[:limit - len(result)]:
                 row = self.candidate(profile["id"], ranked["candidate_id"])
-                card, item = row["card"], row["item"]
-                text = (
-                    card["title"]
-                    + "\n\n"
-                    + card["summary"]
-                    + "\n\n"
-                    + item["source"]["author"]
-                    + "\n"
-                    + item["source"].get("permalink", item["source"]["url"])
-                )
-                if row["revision"] > 1:
-                    text += "\nОбновлённый материал"
                 result.append(
-                    self._delivery(profile, now, batch, text, BUTTONS, row["id"])
+                    self._delivery(profile, now, batch, _card_text(row), BUTTONS, row["id"])
                 )
-            text = "Выберите материалы кнопкой «В номер». «Пропустить» не влияет на интересы. «Не интересно» учитывается в следующих подборках. Выбор можно отменить.\n\n«Собрать PDF» создаст выпуск только из выбранных материалов. Печать приостановлена."
-            result.append(self._delivery(profile, now, batch, text, ASSEMBLE))
+            if result:
+                text = "Выберите материалы кнопкой «В номер». «Пропустить» не влияет на интересы. «Не интересно» учитывается в следующих подборках. Выбор можно отменить.\n\n«Собрать PDF» создаст выпуск только из выбранных материалов. Печать приостановлена."
+                result.append(self._delivery(profile, now, batch, text, ASSEMBLE))
+            elif self.selected(profile["id"]) and not self._active_control(profile["id"], None, now):
+                result.append(self._delivery(
+                    profile, now, "selection-access:" + batch,
+                    "Ваши выбранные материалы сохранены. Кнопка позволяет собрать выпуск или проверить состояние уже начатой сборки. Печать приостановлена.",
+                    ASSEMBLE,
+                ))
         return result
 
     def pending_deliveries(self, profile):

@@ -77,8 +77,8 @@ class CurationTests(unittest.TestCase):
         self.store.close()
         self.temporary.cleanup()
 
-    def add(self, item):
-        candidate = self.store.ingest([item], self.profile, NOW, self.temporary.name)[
+    def add(self, item, now=NOW):
+        candidate = self.store.ingest([item], self.profile, now, self.temporary.name)[
             0
         ]["candidate_id"]
         self.store.save_card(
@@ -193,24 +193,87 @@ class CurationTests(unittest.TestCase):
             self.profile, self.event(cards[0], "include", message=10), NOW
         )
         later = NOW + timedelta(days=15)
+        with self.assertRaises(IssueError):
+            self.store.apply_event(
+                self.profile,
+                self.event(cards[0], "undo", 2, message=10, received_at=later.timestamp()),
+                later,
+            )
         controls = self.store.prepare_digest(self.profile, later)
-        self.assertEqual(len(controls), 1)
-        self.assertEqual(controls[0]["card"]["buttons"][0][0]["action"], "assemble")
+        self.assertEqual(len(controls), 2)
+        self.assertEqual(controls[0]["card"]["buttons"][0][0]["action"], "undo")
+        self.assertIn(story()["title"], controls[0]["card"]["text"])
+        self.assertIn(story()["source"]["url"], controls[0]["card"]["text"])
+        self.assertEqual(controls[-1]["card"]["buttons"][0][0]["action"], "assemble")
         self.assertEqual(self.store.prepare_digest(self.profile, later), [])
-        self.store.record_delivery(
-            "reader",
-            controls[0]["request_id"],
-            self.receipt(controls[0], "delivered", 12),
-            later,
-        )
+        for index, card in enumerate(controls):
+            self.store.record_delivery(
+                "reader", card["request_id"], self.receipt(card, "delivered", 12 + index), later
+            )
         ack = self.store.apply_event(
             self.profile,
-            self.event(
-                controls[0], "assemble", 2, message=12, received_at=later.timestamp()
-            ),
+            self.event(controls[-1], "assemble", 2, message=13, received_at=later.timestamp()),
             later,
         )
         self.assertIn("job_id", ack)
+        self.store.apply_event(
+            self.profile,
+            self.event(controls[0], "undo", 3, message=12, received_at=later.timestamp()),
+            later,
+        )
+        self.assertEqual(self.store.selected("reader"), [])
+        self.assertEqual(self.store.weights(self.profile, later), {})
+        self.assertEqual(self.store.jobs("reader"), [])
+
+    def test_renewal_preserves_an_original_card_near_the_message_budget(self):
+        item = story()
+        fixed = item["title"] + "\n\n" + item["body"] + "\n\n\n" + item["source"]["url"]
+        item["source"]["author"] = "A" * (3490 - len(fixed.encode("utf-16-le")) // 2)
+        self.add(item)
+        original = self.cards()[0]
+        self.assertEqual(len(original["card"]["text"].encode("utf-16-le")) // 2, 3490)
+        self.delivered(original)
+        self.store.apply_event(self.profile, self.event(original, "include"), NOW)
+        later = NOW + timedelta(days=15)
+        renewed = self.store.prepare_digest(self.profile, later)
+        self.assertEqual(len(renewed), 2)
+        self.assertEqual(renewed[0]["card"]["text"], original["card"]["text"])
+        self.store.record_delivery(
+            "reader", renewed[0]["request_id"], self.receipt(renewed[0], "delivered", 12), later
+        )
+        self.store.apply_event(
+            self.profile,
+            self.event(renewed[0], "undo", 2, message=12, received_at=later.timestamp()),
+            later,
+        )
+        self.assertEqual(self.store.selected("reader"), [])
+
+    def test_renewed_choices_share_the_digest_budget_with_fresh_candidates(self):
+        candidate = self.add(story())
+        original = self.cards()[0]
+        self.delivered(original)
+        self.store.apply_event(self.profile, self.event(original, "include"), NOW)
+        later = NOW + timedelta(days=15)
+        fresh = story(2, category="culture", title="Камерный концерт в музее")
+        fresh["source"].update(
+            text="Музей приглашает на концерт: камерный ансамбль исполнит сонаты для скрипки и фортепиано.",
+            published_at=later.isoformat(),
+        )
+        fresh_candidate = self.add(fresh, later)
+        renewed = self.store.prepare_digest(self.profile, later, limit=1)
+        self.assertEqual(len(renewed), 2)
+        self.assertEqual(renewed[0]["card"]["buttons"][0][0]["action"], "undo")
+        self.assertEqual(
+            self.store.db.execute("SELECT candidate FROM deliveries WHERE token=?", (renewed[0]["card"]["token"],)).fetchone()[0],
+            candidate,
+        )
+        self.assertEqual(
+            self.store.ranked(self.profile, later, limit=1)[0]["candidate_id"], fresh_candidate
+        )
+        fresh_batch = self.store.prepare_digest(self.profile, later, limit=1)
+        self.assertEqual(len(fresh_batch), 2)
+        self.assertEqual(fresh_batch[0]["card"]["buttons"][0][0]["action"], "include")
+        self.assertEqual(self.store.prepare_digest(self.profile, later, limit=1), [])
 
     def test_new_revision_uses_permalink_without_claiming_prior_exposure(self):
         first = story()
