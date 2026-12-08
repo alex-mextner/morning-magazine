@@ -7,7 +7,7 @@ name = "morning-magazine"
 version = "0.2.0"
 description = "A small, source-backed personal newspaper and home print service"
 requires-python = ">=3.11"
-dependencies = ["reportlab>=4.5.1,<5", "pypdf>=6.21.4,<7", "pillow>=12.3.0,<13"]
+dependencies = ["reportlab>=4.5.1,<5", "pypdf>=6.21.4,<7", "pillow>=13.0.0,<14"]
 license = {text = "MIT"}
 
 [project.scripts]

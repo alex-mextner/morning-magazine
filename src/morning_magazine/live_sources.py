@@ -64,6 +64,9 @@ class Article(HTMLParser):
         self.h1 = False
         self.title_finished = False
         self.body_started = False
+        self.inherited_title = False
+        self.inherited_date_count = 0
+        self.pending_outer_title = None
         self.ld = False
         self.ld_text = []
 
@@ -76,6 +79,8 @@ class Article(HTMLParser):
             ):
                 self.ignored_article_depth = self.depth
                 return
+            self.inherited_title = self.capture_kind == "main" and self.title_finished
+            self.inherited_date_count = len(self.dates) if self.inherited_title else 0
             self.text = []
             if not self.title_finished:
                 self.dates = []
@@ -101,6 +106,29 @@ class Article(HTMLParser):
             if attrs.get("datetime") and "modif" not in label and "updat" not in label:
                 self.dates.append(attrs["datetime"])
 
+    def _start_heading(self, tag):
+        if tag != "h1" or self.article_depth is None or self.skip or self.body_started:
+            return
+        if self.inherited_title:
+            self.pending_outer_title = self.title
+            self.title = []
+            self.title_finished = False
+            self.inherited_title = False
+        if not self.title_finished:
+            self.h1 = True
+
+    def _finish_heading(self):
+        if self.pending_outer_title is not None:
+            heading = " ".join("".join(self.title).split()).casefold()
+            inherited = " ".join("".join(self.pending_outer_title).split()).casefold()
+            if not heading:
+                self.title = self.pending_outer_title
+            elif heading != inherited:
+                self.dates = self.dates[self.inherited_date_count :]
+            self.pending_outer_title = None
+        self.h1 = False
+        self.title_finished = True
+
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag in ("article", "main"):
@@ -114,13 +142,7 @@ class Article(HTMLParser):
             and not self.skip
         ):
             self.body_started = True
-        if (
-            tag == "h1"
-            and not self.title_finished
-            and self.article_depth is not None
-            and not self.skip
-        ):
-            self.h1 = True
+        self._start_heading(tag)
         if tag in self.SKIPPED:
             self.skip += 1
         if tag == "script" and attrs.get("type") == "application/ld+json":
@@ -148,8 +170,7 @@ class Article(HTMLParser):
                 pass
             self.ld = False
         if tag == "h1" and self.h1:
-            self.h1 = False
-            self.title_finished = True
+            self._finish_heading()
         if tag in self.SKIPPED:
             self.skip = max(0, self.skip - 1)
         if self.article_depth == self.depth and tag in ("main", "article"):

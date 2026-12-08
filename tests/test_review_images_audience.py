@@ -64,10 +64,17 @@ class ReviewImageAudienceTests(unittest.TestCase):
     def test_missing_ambiguous_and_other_profile_audiences_are_rejected(self):
         missing = story()
         missing.pop("audience")
-        cases = [missing] + [
-            story(audience=value) for value in ("personal", "lena", None)
-        ]
-        for item in cases:
+        for item in (
+            missing,
+            story(audience=None),
+            story(audience=123),
+            story(audience=" "),
+        ):
+            with self.subTest(audience=item.get("audience")):
+                selected, rejected = select_items([item], PROFILE, NOW, demo=True)
+                self.assertEqual(selected, [])
+                self.assertTrue(rejected[0]["reason"].startswith("invalid item:"))
+        for item in (story(audience="personal"), story(audience="lena")):
             with self.subTest(audience=item.get("audience")):
                 selected, rejected = select_items([item], PROFILE, NOW, demo=True)
                 self.assertEqual(selected, [])

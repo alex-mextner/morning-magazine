@@ -8,7 +8,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 
-from .content import IssueError, rejected_item
+from .content import IssueError, budget_items, rejected_item
 
 DEFAULT_LINT = [
     "text-lint",
@@ -193,10 +193,45 @@ def _word_budget(item):
     return 160 if item.get("image") else 220
 
 
-def _editorial_prompt(items, profile=None):
+def full_copy_limit(items, profile):
+    maximum = profile.get("max_items", 8)
+    if type(maximum) is not int or maximum < 1:
+        raise IssueError("max_items must be a positive integer")
+    locked, _ = budget_items([item for item in items if copy_is_locked(item)], profile)
+    return max(0, min(maximum, 8) - len(locked))
+
+
+def remaining_section_slots(items, profile):
+    locked, _ = budget_items([item for item in items if copy_is_locked(item)], profile)
+    remaining = {}
+    for category in sorted(
+        {item.get("category") for item in editable_items(items)} - {None}
+    ):
+        cap = profile.get("sections", {}).get(category, {}).get("max_items", 4)
+        if type(cap) is not int or cap < 0:
+            raise IssueError("Section max_items must be a nonnegative integer")
+        remaining[category] = max(
+            0, cap - sum(item["category"] == category for item in locked)
+        )
+    return remaining
+
+
+def request_prompt(items, profile):
+    return _editorial_prompt(
+        editable_items(items),
+        profile,
+        full_copy_limit(items, profile),
+        remaining_section_slots(items, profile),
+    )
+
+
+def _editorial_prompt(items, profile=None, story_limit=None, section_limits=None):
+    if story_limit is None:
+        story_limit = full_copy_limit(items, profile or {})
     payload = [
         {
             "id": x["id"],
+            "category": x.get("category"),
             "title": x["title"],
             "body": x["body"],
             "source": x["source"],
@@ -209,6 +244,10 @@ def _editorial_prompt(items, profile=None):
         "Ты редактор персональной русской газеты. Верни только JSON-массив: для каждого входного id дай заметку id,title,body с необязательным quote либо объект id,omit:true,reason. "
         "Откажись от заметки, если она не соответствует интересам и ограничениям читателя или не несёт полезной перемены. "
         "В reason коротко объясни отказ по-русски; не выдумывай повод. Не заполняй номер ради количества. "
+        f"Полных заметок не больше {story_limit}; для остальных входных id верни omit:true с честной причиной отбора или нехватки места. "
+        "Соблюдай оставшиеся лимиты полных заметок по рубрикам: "
+        + json.dumps(section_limits or {}, ensure_ascii=False)
+        + ". Распредели заметки между доступными темами; лимиты не требуют заполнения. "
         "Пиши ясно по-русски: объясни событие, существенные подробности и значение для читателя. Сохрани факты, числа, неопределённость и атрибуцию. "
         "Если source.evidence_kind равен telegram_report, явно назови в body источник source.author без изменения имени: он сообщил или написал это, первичная ссылка ещё не проверена. "
         "Не добавляй фактов, вводных клише, оценок и обещаний. Не пиши цитаты в body: они будут вставлены отдельно. "
@@ -362,28 +401,47 @@ def _reviewed_item(item, proposal, quoted, rejected):
         return None, 0
 
 
+def _reviewed_copy(items, mapping, rejected):
+    output = []
+    quoted = sum(bool(item.get("quote")) for item in items)
+    for item in editable_items(items):
+        if item["id"] not in mapping:
+            continue
+        edited, added_quotes = _reviewed_item(
+            item, mapping[item["id"]], quoted, rejected
+        )
+        if edited is None:
+            continue
+        # The prompt bounds new output. Keep valid copy already received so final
+        # section and measured-layout selection can use it to fill a later gap.
+        quoted += added_quotes
+        output.append(edited)
+    return output
+
+
+def locked_selection(items, rejected):
+    if rejected is None:
+        raise IssueError("Editorial copy budget requires a rejection receipt")
+    rejected.extend(
+        rejected_item(item, "edition space budget: locked copy occupies all slots")
+        for item in editable_items(items)
+    )
+    return merge_edited(items, []), {}
+
+
 def edit(items, profile, response=None, rejected=None):
     editable = editable_items(items)
     if not editable:
         return list(items), {}
+    maximum = full_copy_limit(items, profile)
     if response is None:
-        response = anthropic(
-            _editorial_prompt(editable, profile), profile, max_tokens=12000
-        )
+        if not maximum:
+            return locked_selection(items, rejected)
+        response = anthropic(request_prompt(items, profile), profile, max_tokens=12000)
     try:
         raw = _response_text(response)
         mapping = _editorial_mapping(raw, editable, rejected)
-        output = []
-        quoted = sum(bool(item.get("quote")) for item in items)
-        for item in editable:
-            if item["id"] not in mapping:
-                continue
-            edited, added_quotes = _reviewed_item(
-                item, mapping[item["id"]], quoted, rejected
-            )
-            quoted += added_quotes
-            if edited is not None:
-                output.append(edited)
+        output = _reviewed_copy(items, mapping, rejected)
         return merge_edited(items, output), response.get("usage", {})
     except (KeyError, ValueError, TypeError) as exc:
         raise IssueError(

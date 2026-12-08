@@ -49,6 +49,16 @@ class RssEnrichmentTests(unittest.TestCase):
             result = rss.collect(spec or self.spec, self.profile, NOW, self.temp.name)
         return result, fetch, image
 
+    def test_failed_fetch_is_reported_as_an_attempt(self):
+        with (
+            patch.object(rss.collectors, "feed_nodes", return_value=[node()]),
+            patch.object(rss.live_sources, "fetch", side_effect=OSError("unavailable")),
+        ):
+            result = rss.collect(self.spec, self.profile, NOW, self.temp.name)
+        self.assertEqual(result["rss_intake"]["articles_attempted"], 1)
+        self.assertEqual(result["rss_intake"]["items"], 0)
+        self.assertNotIn("articles_fetched", result["rss_intake"])
+
     def test_title_link_date_only_feed_gets_real_article_and_original_date(self):
         result, fetch, image = self.run_source([node()])
         self.assertEqual(len(result["items"]), 1)
@@ -139,7 +149,7 @@ class RssEnrichmentTests(unittest.TestCase):
             nodes, spec={**self.spec, "article_limit": 8}
         )
         self.assertEqual(fetch.call_count, 8)
-        self.assertEqual(result["rss_intake"]["articles_fetched"], 8)
+        self.assertEqual(result["rss_intake"]["articles_attempted"], 8)
         self.assertEqual(result["rss_intake"]["entries_scanned"], 9)
 
     def test_incomplete_article_and_bad_configuration_do_not_create_items(self):

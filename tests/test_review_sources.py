@@ -127,6 +127,18 @@ class ReviewSourcesTests(unittest.TestCase):
         self.assertNotIn("Related copy.", " ".join(parser.text))
         self.assertEqual(parser.dates, ["2026-12-06T10:00:00Z"])
 
+    def test_explicit_article_heading_overrides_outer_page_heading(self):
+        parser = self.article(
+            "<main><h1>Latest news</h1>"
+            '<time datetime="2020-01-01T00:00:00Z">Page date</time>'
+            "<article>"
+            '<time datetime="2026-12-06T10:00:00Z">Article date</time>'
+            "<h1>Actual announcement</h1><p>Primary evidence.</p></article></main>"
+        )
+        self.assertEqual("".join(parser.title), "Actual announcement")
+        self.assertNotIn("Latest news", " ".join(parser.text))
+        self.assertEqual(parser.dates, ["2026-12-06T10:00:00Z"])
+
     def test_candidate_flushes_final_literal_ampersand(self):
         body = "Completed source evidence. " * 10 + "AT&T"
         html = (

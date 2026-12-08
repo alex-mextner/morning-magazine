@@ -76,3 +76,12 @@ class WeatherTests(unittest.TestCase):
             SPEC, NOW.astimezone(ZoneInfo("UTC")), lambda url: forecast(16)
         )
         self.assertEqual(result["items"][0]["forecast"]["today"]["date"], "2026-12-06")
+
+    def test_duplicate_identity_does_not_disclose_precise_coordinates(self):
+        item = self.run_payload(forecast(16))["items"][0]
+        repeat = self.run_payload(forecast(16))["items"][0]
+        self.assertEqual(item["event_id"], repeat["event_id"])
+        self.assertTrue(item["event_id"].startswith("weather:"))
+        for coordinate in (str(SPEC["latitude"]), str(SPEC["longitude"])):
+            self.assertNotIn(coordinate, item["id"])
+            self.assertNotIn(coordinate, item["event_id"])

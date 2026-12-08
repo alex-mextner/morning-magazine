@@ -14,11 +14,22 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Flowable, Image, Paragraph, Spacer
 
-from .content import IssueError, item_pool, rejected_item, validate_cover_meme
+from .content import (
+    IssueError,
+    balanced_items,
+    budget_rejection,
+    item_pool,
+    rejected_item,
+    validate_cover_meme,
+)
 
 INK = colors.HexColor("#18232c")
 BLUE = colors.HexColor("#0055e8")
 ORANGE = colors.HexColor("#ed4615")
+
+
+class LayoutOverflow(IssueError):
+    pass
 
 
 def register_fonts(profile):
@@ -287,7 +298,11 @@ def split_columns(flow, width, capacity):
 
 
 def place_story(item, flow, needed, preferred, pages, used, capacity, width):
-    order = [0] if item["category"] == "meme" else list(range(preferred, 4)) + list(range(preferred))
+    order = (
+        [0]
+        if item["category"] == "meme"
+        else list(range(preferred, 4)) + list(range(preferred))
+    )
     for page in order:
         col = min(range(2), key=lambda n: used[page][n])
         if used[page][col] + needed <= capacity[page]:
@@ -302,7 +317,7 @@ def place_story(item, flow, needed, preferred, pages, used, capacity, width):
                     pages[page][col].append((item, columns[col]))
                     used[page][col] = heights[col]
                 return
-    raise IssueError(
+    raise LayoutOverflow(
         f"Layout overflow: {item['id']}; edit or defer the story, font size is never reduced"
     )
 
@@ -332,13 +347,17 @@ def plan(items, profile, assets_root):
 def fit_items(items, profile, assets_root):
     """Defer whole stories before linting, without clipping or rewriting their copy."""
     selected, rejected = [], []
-    for item in items:
+    for item in balanced_items(items, profile):
+        reason = budget_rejection(item, selected, profile)
+        if reason:
+            rejected.append(rejected_item(item, reason))
+            continue
         try:
             plan(selected + [item], profile, assets_root)
-        except IssueError as exc:
-            if not str(exc).startswith("Layout overflow:"):
-                raise
-            rejected.append(rejected_item(item, "layout space budget: complete story deferred"))
+        except LayoutOverflow:
+            rejected.append(
+                rejected_item(item, "layout space budget: complete story deferred")
+            )
         else:
             selected.append(item)
     return selected, rejected
@@ -351,12 +370,22 @@ def placement_receipt(pages, column, profile):
         for col, stories in enumerate(columns):
             for item, flow in stories:
                 height_used = measure(flow, column)
-                pool = "cover" if item["category"] == "meme" else item_pool(item, profile)
+                pool = (
+                    "cover" if item["category"] == "meme" else item_pool(item, profile)
+                )
                 coverage[pool] = coverage.get(pool, 0) + height_used
-                placements.append({"id": item["id"], "page": page + 1, "column": col + 1,
-                                   "height_points": round(height_used, 2)})
+                placements.append(
+                    {
+                        "id": item["id"],
+                        "page": page + 1,
+                        "column": col + 1,
+                        "height_points": round(height_used, 2),
+                    }
+                )
     total = sum(coverage.values()) or 1
-    return placements, {pool: round(points / total * 100, 1) for pool, points in coverage.items()}
+    return placements, {
+        pool: round(points / total * 100, 1) for pool, points in coverage.items()
+    }
 
 
 def render(items, profile, date, output, assets_root, draft=False):
@@ -386,7 +415,7 @@ def render(items, profile, date, output, assets_root, draft=False):
             ("МАКЕТ · НЕ ДЛЯ АВТОПЕЧАТИ" if draft else "Источники указаны у заметок."),
         )
         c.setFont("LabelBold", 8)
-        c.drawRightString(width - margin, 8 * mm, f"{page+1:02d}")
+        c.drawRightString(width - margin, 8 * mm, f"{page + 1:02d}")
         c.showPage()
     c.save()
     check_pdf(output, items)

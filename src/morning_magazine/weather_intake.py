@@ -180,9 +180,10 @@ def copy_for(spec, today, yesterday, delta, new_hazard):
 def make_item(payload, spec, now, url, today, yesterday, delta, new_hazard):
     title, body = copy_for(spec, today, yesterday, delta, new_hazard)
     identity = f"open-meteo:{spec['latitude']}:{spec['longitude']}:{today['date']}"
+    opaque_id = hashlib.sha256(identity.encode()).hexdigest()[:20]
     return {
-        "id": hashlib.sha256(identity.encode()).hexdigest()[:20],
-        "event_id": identity,
+        "id": opaque_id,
+        "event_id": "weather:" + opaque_id,
         "event_at": now.isoformat(),
         "category": "weather",
         "title": title,

@@ -573,6 +573,10 @@ def cached_selection(groups, config, now, directory):
     return choices, usage, cached_response, rejected
 
 
+def _message_identities(messages):
+    return [message["id"] for message in messages]
+
+
 def events_from_choices(choices, groups, config):
     _validate_preferences(config)
     mapping = {m["id"]: (group, m) for group in groups for m in group["messages"]}
@@ -593,6 +597,7 @@ def events_from_choices(choices, groups, config):
             {
                 "id": selected[0]["id"],
                 "event_id": selected[0]["id"],
+                "source_event_ids": _message_identities(selected),
                 "category": choice["category"],
                 "title": (
                     "Из личной ленты"
@@ -664,10 +669,31 @@ def collect(config, now, directory):
 
 
 def validate_payload_freshness(payload, now, timezone_name="Europe/Belgrade"):
-    """Require today's actual Telegram collection; caller applies source requiredness."""
-    if "telegram_intake" not in payload:
-        return
-    receipt = payload["telegram_intake"]
+    """Validate collection receipts, including known aggregate input envelopes."""
+    pending = [payload]
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, dict):
+            raise IssueError("Telegram collection metadata requires an object")
+        if "telegram_intake" in current:
+            _validate_collection_receipt(current["telegram_intake"], now, timezone_name)
+        pending.extend(_collection_children(current))
+
+
+def _collection_children(payload):
+    result = []
+    for name in ("collector_receipts", "collection_inputs"):
+        children = payload.get(name, [])
+        if not isinstance(children, list) or not all(
+            isinstance(child, dict) for child in children
+        ):
+            raise IssueError(f"Telegram {name} must be an array of objects")
+        result.extend(children)
+    return result
+
+
+def _validate_collection_receipt(receipt, now, timezone_name):
+    """Require today's actual collection; callers apply source requiredness."""
     if (
         not isinstance(receipt, dict)
         or type(receipt.get("schema")) is not int

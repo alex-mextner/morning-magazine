@@ -164,6 +164,11 @@ def json_payload(path):
         for failure in failures
     ):
         raise IssueError("JSON collection failure optional flags must be boolean")
+    receipts = payload.get("collector_receipts", [])
+    if not isinstance(receipts, list) or not all(
+        isinstance(row, dict) for row in receipts
+    ):
+        raise IssueError("JSON collector_receipts must be an array of objects")
     return payload
 
 
@@ -228,9 +233,15 @@ def collect(profile, base, assets_root=None, now=None):
             continue
         result["items"].extend(payload["items"])
         result["collection_failures"].extend(source_failures(payload, spec))
+        result["collector_receipts"].extend(payload.get("collector_receipts", []))
         details = {
             name: payload[name]
-            for name in ("telegram_intake", "rss_intake", "weather_check")
+            for name in (
+                "telegram_intake",
+                "rss_intake",
+                "weather_check",
+                "collection_inputs",
+            )
             if name in payload
         }
         if details:

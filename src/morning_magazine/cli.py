@@ -1,16 +1,18 @@
 import argparse
+import fcntl
 import json
 import os
 import re
 import sys
-from datetime import datetime
+import tempfile
+from contextlib import contextmanager
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import collectors, editor, ipp, layout, state, live_sources
 from .content import (
     IssueError,
-    budget_items,
     digest,
     load_json,
     rejected_item,
@@ -18,6 +20,8 @@ from .content import (
     validate_item,
 )
 from .runlog import RunLog
+
+SOURCE_SNAPSHOT_MAX_BYTES = 20_000_000
 
 
 def emit(value):
@@ -43,23 +47,32 @@ def required_sources(payload, profile):
         )
 
 
-def validate_payload(payload, args, profile):
+def validate_payload(payload, args, profile, now=None):
+    from .telegram_intake import validate_payload_freshness
+
     if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
         raise IssueError("Collector document must be an object with an items array")
     if payload.get("demo") and not args.demo:
         raise IssueError("Demo input requires --demo and cannot become ready")
+    if now is not None:
+        validate_payload_freshness(
+            payload, now, profile.get("timezone", "Europe/Belgrade")
+        )
     required_sources(payload, profile)
 
 
-def build_payload(args, profile, now, assets):
-    payload = (
-        collectors.json_payload(args.input)
-        if args.input
-        else collectors.collect(
+def build_payload(args, profile, now, assets, input_payload=None):
+    if args.input:
+        payload = (
+            input_payload
+            if input_payload is not None
+            else collectors.json_payload(args.input)
+        )
+    else:
+        payload = collectors.collect(
             profile, Path(args.profile).parent, assets_root=assets, now=now
         )
-    )
-    validate_payload(payload, args, profile)
+    validate_payload(payload, args, profile, now)
     if args.live:
         live = live_sources.collect_live(profile, now, assets)
         payload["items"].extend(live["items"])
@@ -70,28 +83,39 @@ def build_payload(args, profile, now, assets):
             live["usage"],
             live["research_cached"],
         )
-    validate_payload(payload, args, profile)
+    validate_payload(payload, args, profile, now)
     payload.setdefault("research_usage", payload.get("usage"))
     return payload
 
 
-def cache_json(path, value):
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump(value, stream, ensure_ascii=False)
-    temporary.replace(path)
+def cache_json(path, value, max_bytes=None):
+    data = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    if max_bytes is not None and len(data) > max_bytes:
+        raise IssueError(
+            f"Source snapshot exceeds {max_bytes / 1_000_000:g} MB; reduce source intake"
+        )
+    descriptor, filename = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    temporary = Path(filename)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def frozen_payload(args, profile, now, assets, day):
     if not args.edit:
         return build_payload(args, profile, now, assets), now
     explicit_input = Path(args.input).resolve() if args.input else None
+    input_payload = collectors.json_payload(explicit_input) if explicit_input else None
     identity = {
         "date": day,
         "profile": profile,
         "input": str(explicit_input) if explicit_input else None,
-        "input_content": digest(load_json(explicit_input)) if explicit_input else None,
+        "input_content": digest(input_payload) if explicit_input else None,
         "live": bool(args.live),
         "demo": bool(args.demo),
         "assets": str(assets),
@@ -101,22 +125,28 @@ def frozen_payload(args, profile, now, assets, day):
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = folder / (key + ".json")
     if path.exists():
-        snapshot = load_json(path)
+        snapshot = load_json(path, max_bytes=SOURCE_SNAPSHOT_MAX_BYTES)
         if snapshot.get("identity") != identity:
             raise IssueError("Frozen source identity does not match this build")
         payload = snapshot["payload"]
-        validate_payload(payload, args, profile)
+        validate_payload(payload, args, profile, now)
         return payload, datetime.fromisoformat(snapshot["collected_at"])
-    payload = build_payload(args, profile, now, assets)
-    cache_json(
-        path,
-        {"identity": identity, "collected_at": now.isoformat(), "payload": payload},
-    )
+    payload = build_payload(args, profile, now, assets, input_payload=input_payload)
+    # No editor can have received an empty input. Retry only this degraded case;
+    # preserve nonempty partial intake once a billed attempt may have begun.
+    if payload["items"] or not payload.get("collection_failures"):
+        cache_json(
+            path,
+            {"identity": identity, "collected_at": now.isoformat(), "payload": payload},
+            max_bytes=SOURCE_SNAPSHOT_MAX_BYTES,
+        )
     return payload, now
 
 
 def prepare_editorial_request(cache, key, selected, profile, now, context=None):
-    prompt = editor._editorial_prompt(selected, profile)
+    prompt = editor.request_prompt(
+        context if context is not None else selected, profile
+    )
     request = {
         "schema": "morning-magazine/editorial-request@1",
         "cache_key": key,
@@ -125,6 +155,12 @@ def prepare_editorial_request(cache, key, selected, profile, now, context=None):
         "prompt": prompt,
         "items": selected,
         "selection": context if context is not None else selected,
+        "profile_id": profile.get("id"),
+        "edition_date": now.astimezone(
+            ZoneInfo(profile.get("timezone", "Europe/Belgrade"))
+        )
+        .date()
+        .isoformat(),
         "created_at": now.isoformat(),
     }
     request["request_digest"] = digest(request)
@@ -144,25 +180,127 @@ def prepare_editorial_request(cache, key, selected, profile, now, context=None):
     return prompt, path, request
 
 
-def editorial_response(cache, key, selected, profile, now, context=None):
-    raw, attempted = cache / (key + ".response.json"), cache / (key + ".attempt")
-    retry_after = cache / (key + ".retry-after")
-    prompt, request_path, request = prepare_editorial_request(
-        cache, key, selected, profile, now, context
+@contextmanager
+def editorial_admission(cache):
+    descriptor = os.open(
+        cache / ".admission.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
     )
-    if raw.exists():
-        return load_json(raw), raw
-    editor.check_retry_after(retry_after, now)
-    editor.require_api_key(profile)
-    if not request_path.exists():
-        cache_json(request_path, request)
+    with os.fdopen(descriptor, "a+") as lock:
+        os.fchmod(lock.fileno(), 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _attempt_request(attempted):
+    path = attempted.with_suffix(".request.json")
+    if not path.exists():
+        return {}
+    request = load_json(path)
+    if not isinstance(request, dict):
+        raise IssueError(f"Uncertain editorial request is invalid; inspect {path}")
+    stored_digest = request.pop("request_digest", None)
+    if stored_digest != digest(request) or request.get("cache_key") != attempted.stem:
+        raise IssueError(
+            f"Uncertain editorial request digest does not match; inspect {path}"
+        )
+    return request
+
+
+def _attempt_reader(request):
+    reader = request.get("profile_id")
+    if reader is not None:
+        if not isinstance(reader, str) or not re.fullmatch(
+            r"[a-z][a-z0-9_-]{0,39}", reader
+        ):
+            raise IssueError("Uncertain editorial request has invalid reader metadata")
+        return reader
+    selection = request.get("selection", request.get("items", []))
+    if not isinstance(selection, list) or not selection:
+        return None
+    audiences = [
+        item.get("audience") if isinstance(item, dict) else None for item in selection
+    ]
+    if any(not isinstance(value, str) or not value for value in audiences):
+        return None
+    readers = set(audiences) - {"public"}
+    return next(iter(readers)) if len(readers) == 1 else None
+
+
+def _attempt_day(attempted, request, zone):
+    days = []
     try:
-        with attempted.open("x") as stream:
-            stream.write(now.isoformat())
-    except FileExistsError as exc:
+        if "edition_date" in request:
+            value = request["edition_date"]
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() != value:
+                raise ValueError("invalid edition date")
+            days.append(parsed)
+        for value in (
+            request.get("created_at"),
+            attempted.read_text(encoding="utf-8").strip(),
+        ):
+            if value is None:
+                continue
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is None:
+                raise ValueError("missing timezone")
+            days.append(stamp.astimezone(zone).date())
+    except (TypeError, ValueError, OverflowError) as exc:
         raise IssueError(
             f"Editorial outcome is uncertain; inspect {attempted} before another billed call"
         ) from exc
+    if not days or len(set(days)) != 1:
+        raise IssueError(
+            f"Editorial outcome is uncertain; inspect {attempted} before another billed call"
+        )
+    return days[0]
+
+
+def check_editorial_attempts(cache, profile, now):
+    zone = ZoneInfo(profile.get("timezone", "Europe/Belgrade"))
+    today = now.astimezone(zone).date()
+    for attempted in sorted(cache.glob("*.attempt")):
+        if attempted.with_suffix(".response.json").exists():
+            continue
+        request = _attempt_request(attempted)
+        reader = _attempt_reader(request)
+        if (
+            reader is not None
+            and profile.get("id") is not None
+            and reader != profile["id"]
+        ):
+            continue
+        if _attempt_day(attempted, request, zone) < today:
+            continue
+        raise IssueError(
+            f"Editorial outcome is uncertain; inspect {attempted} before another billed call"
+        )
+
+
+def editorial_response(cache, key, selected, profile, now, context=None):
+    raw, attempted = cache / (key + ".response.json"), cache / (key + ".attempt")
+    retry_after = cache / (key + ".retry-after")
+    with editorial_admission(cache):
+        prompt, request_path, request = prepare_editorial_request(
+            cache, key, selected, profile, now, context
+        )
+        if raw.exists():
+            return load_json(raw), raw
+        editor.check_retry_after(retry_after, now)
+        editor.require_api_key(profile)
+        check_editorial_attempts(cache, profile, now)
+        if not request_path.exists():
+            cache_json(request_path, request)
+        try:
+            descriptor = os.open(attempted, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(now.isoformat())
+                stream.flush()
+                os.fsync(stream.fileno())
+        except FileExistsError as exc:
+            raise IssueError(
+                f"Editorial outcome is uncertain; inspect {attempted} before another billed call"
+            ) from exc
     try:
         response = editor.anthropic(prompt, profile, max_tokens=12000)
     except editor.ProviderRejected as exc:
@@ -179,12 +317,14 @@ def edit_cached(args, profile, selected, day, now, rejected=None):
     editable = editor.editable_items(selected)
     if not editable:
         return selected, {}
+    if not editor.full_copy_limit(selected, profile):
+        return editor.locked_selection(selected, rejected)
     cache = Path(args.output).resolve() / ".edit-cache"
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     key = digest(
         {
             "date": day,
-            "prompt": editor._editorial_prompt(editable, profile),
+            "prompt": editor.request_prompt(selected, profile),
             "model": profile.get("model", "claude-sonnet-5-5"),
             "locked_quotes": sum(
                 bool(item.get("quote"))
@@ -297,6 +437,21 @@ def production_items(selected, rejected, profile, assets, demo):
     return result
 
 
+def preflight_locked_copy(selected, rejected, profile, assets, demo):
+    locked = [item for item in selected if editor.copy_is_locked(item)]
+    if not locked:
+        return selected
+    valid = production_items(locked, rejected, profile, assets, demo)
+    fitted, deferred = layout.fit_items(valid, profile, assets)
+    rejected.extend(deferred)
+    accepted = {item["id"] for item in fitted}
+    return [
+        item
+        for item in selected
+        if not editor.copy_is_locked(item) or item["id"] in accepted
+    ]
+
+
 def publication_lint(args, selected, rejected, profile, day):
     if args.draft or args.demo:
         return {"skipped": "explicit draft"}
@@ -384,15 +539,16 @@ def build(args, profile):
         candidate_limit=(
             profile.get("editorial_candidate_limit", 16) if args.edit else None
         ),
+        apply_budget=False,
     )
     selected = printable_items(selected, rejected, profile, args.edit)
+    if args.edit:
+        selected = preflight_locked_copy(selected, rejected, profile, assets, args.demo)
     if not selected:
         return skip_build(connection, rejected, profile, day, payload)
     selected, usage = edit_cached(args, profile, selected, day, now, rejected)
     payload["editorial_usage"] = usage
     selected = production_items(selected, rejected, profile, assets, args.demo)
-    selected, budget_rejections = budget_items(selected, profile)
-    rejected.extend(budget_rejections)
     if not selected:
         return skip_build(connection, rejected, profile, day, payload)
     selected = fit_for_publication(args, selected, rejected, profile, day, assets)
@@ -529,9 +685,7 @@ def dispatch(args, profile):
                 live["research_cached"],
             )
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.output).write_text(
-            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        cache_json(Path(args.output), result)
         required_sources(result, profile)
         emit(
             {

@@ -28,7 +28,7 @@ NOW = datetime(2026, 12, 6, 11, tzinfo=ZoneInfo("Europe/Belgrade"))
 def message(
     identity=7,
     text="Выпущен открытый инструмент для подготовки иллюстраций.",
-    **changes
+    **changes,
 ):
     return {
         "id": identity,
@@ -81,9 +81,11 @@ class TelegramTests(unittest.TestCase):
             "content": [{"type": "text", "text": '{"selections": []}'}],
             "usage": {"input_tokens": 12},
         }
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            intake.editor, "require_api_key"
-        ), patch.object(intake.editor, "anthropic", return_value=response) as api:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(intake.editor, "require_api_key"),
+            patch.object(intake.editor, "anthropic", return_value=response) as api,
+        ):
             with patch.object(
                 intake,
                 "selection_subset",
@@ -227,9 +229,11 @@ class TelegramTests(unittest.TestCase):
             ],
             "usage": {"input_tokens": 10},
         }
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            intake.editor, "require_api_key"
-        ), patch.object(intake.editor, "anthropic", return_value=response) as api:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(intake.editor, "require_api_key"),
+            patch.object(intake.editor, "anthropic", return_value=response) as api,
+        ):
             first = intake.cached_selection(candidates, CONFIG, NOW, directory)
             second = intake.cached_selection(candidates, CONFIG, NOW, directory)
             self.assertFalse(first[2])
@@ -251,9 +255,11 @@ class TelegramTests(unittest.TestCase):
             IssueError("Provider failed"),
             {"stop_reason": "max_tokens", "content": []},
         ):
-            with tempfile.TemporaryDirectory() as directory, patch.object(
-                intake.editor, "require_api_key"
-            ), patch.object(intake.editor, "anthropic") as api:
+            with (
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(intake.editor, "require_api_key"),
+                patch.object(intake.editor, "anthropic") as api,
+            ):
                 if isinstance(failure, Exception):
                     api.side_effect = failure
                 else:
@@ -264,9 +270,11 @@ class TelegramTests(unittest.TestCase):
                 self.assertEqual(api.call_count, 1)
 
     def test_empty_history_costs_nothing(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            intake, "run_history", return_value=b""
-        ), patch.object(intake.editor, "anthropic") as api:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(intake, "run_history", return_value=b""),
+            patch.object(intake.editor, "anthropic") as api,
+        ):
             result = intake.collect(CONFIG, NOW, directory)
         self.assertEqual(result["items"], [])
         api.assert_not_called()
@@ -282,7 +290,7 @@ class TelegramTests(unittest.TestCase):
             config, output = base / "config.json", base / "events.json"
             config.write_text(json.dumps(CONFIG))
             output.write_text('{"items":[{"id":"stale"}]}')
-            os.chmod(output, 0o644)
+            os.chmod(output, 0o640)
             with patch.object(
                 intake, "collect", side_effect=IssueError("Controlled failure")
             ):

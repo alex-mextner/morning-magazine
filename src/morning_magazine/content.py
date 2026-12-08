@@ -30,17 +30,17 @@ def timestamp(value):
     return result
 
 
-def load_json(path):
+def load_json(path, max_bytes=5_000_000):
     path = Path(path)
-    if path.stat().st_size > 5_000_000:
-        raise IssueError("JSON input exceeds 5 MB")
+    if path.stat().st_size > max_bytes:
+        raise IssueError(f"JSON input exceeds {max_bytes / 1_000_000:g} MB")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _validate_text(item):
     if not isinstance(item, dict):
         raise IssueError("Each item must be an object")
-    for key in ("id", "category", "title", "body"):
+    for key in ("id", "category", "title", "body", "audience"):
         if not isinstance(item.get(key), str) or not item[key].strip():
             raise IssueError(f"Item requires nonempty {key}")
     if len(item["body"]) > 20_000 or len(item["title"]) > 300:
@@ -194,6 +194,35 @@ def _validate_selection_fields(item):
         raise IssueError("event_id must be a nonempty string")
     if "page" in item and (type(item["page"]) is not int or not 1 <= item["page"] <= 4):
         raise IssueError("page must be an integer from 1 through 4")
+    _validate_source_event_ids(item)
+
+
+def _validate_source_event_ids(item):
+    if "source_event_ids" not in item:
+        return
+    identities = item["source_event_ids"]
+    if not isinstance(identities, list) or not 1 <= len(identities) <= 100:
+        raise IssueError("source_event_ids must contain 1–100 contributing event IDs")
+    if any(not isinstance(value, str) or not value.strip() for value in identities):
+        raise IssueError("source_event_ids must contain nonempty strings")
+    if len(set(identities)) != len(identities):
+        raise IssueError("source_event_ids must be unique")
+
+
+def event_keys(item):
+    keys = {item.get("event_id") or item["source"]["url"]}
+    keys.update(item.get("source_event_ids", []))
+    # Earlier receipts allowed absent or non-list optional message metadata.
+    messages = item["source"].get("messages")
+    if item["source"].get("evidence_kind") == "telegram_report" and isinstance(
+        messages, list
+    ):
+        keys.update(
+            message["id"]
+            for message in messages
+            if isinstance(message, dict) and isinstance(message.get("id"), str)
+        )
+    return keys
 
 
 def _validate_flags(item):
@@ -240,8 +269,7 @@ def validate_item(item, assets_root):
 
 
 def _common_rejection(item, profile, enabled, ids, events):
-    event_key = item.get("event_id") or item["source"]["url"]
-    if item["id"] in ids or event_key in events:
+    if item["id"] in ids or event_keys(item) & events:
         return "duplicate"
     category = item["category"]
     if category not in enabled or not enabled[category].get("enabled", True):
@@ -415,17 +443,24 @@ def balanced_items(items, profile):
 
 def budget_items(selected, profile):
     """Apply edition space limits to already ranked, eligible items."""
-    result, rejected, counts = [], [], {}
-    enabled = profile.get("sections", {})
+    result, rejected = [], []
     for item in balanced_items(selected, profile):
-        category = item["category"]
-        counts[category] = counts.get(category, 0) + 1
-        cap = 1 if category == "meme" else enabled[category].get("max_items", 4)
-        if counts[category] > cap or len(result) >= profile.get("max_items", 8):
-            rejected.append(rejected_item(item, "edition space budget"))
+        reason = budget_rejection(item, result, profile)
+        if reason:
+            rejected.append(rejected_item(item, reason))
         else:
             result.append(item)
     return result, rejected
+
+
+def budget_rejection(item, accepted, profile):
+    category = item["category"]
+    section = profile.get("sections", {}).get(category, {})
+    cap = 1 if category == "meme" else section.get("max_items", 4)
+    count = sum(row["category"] == category for row in accepted)
+    if count >= cap or len(accepted) >= profile.get("max_items", 8):
+        return "edition space budget"
+    return None
 
 
 def rejected_item(item, reason):
@@ -471,7 +506,14 @@ def _event_aliases(profile):
 
 
 def select_items(
-    items, profile, now, seen=(), demo=False, assets_root=".", candidate_limit=None
+    items,
+    profile,
+    now,
+    seen=(),
+    demo=False,
+    assets_root=".",
+    candidate_limit=None,
+    apply_budget=True,
 ):
     _validate_candidate_limit(candidate_limit)
     aliases = _event_aliases(profile)
@@ -490,21 +532,22 @@ def select_items(
         except (IssueError, TypeError) as exc:
             rejected.append(rejected_item(original, f"invalid item: {exc}"))
             continue
-        event_key = item.get("event_id") or item["source"]["url"]
         if reason:
             rejected.append(rejected_item(item, reason))
             continue
         ids.add(item["id"])
-        events.add(event_key)
+        events.update(event_keys(item))
         selected.append(item)
     selected.sort(key=lambda item: _rank(item, enabled))
-    selected = balanced_items(selected, profile)
     if candidate_limit is not None:
+        selected = balanced_items(selected, profile)
         rejected.extend(
             rejected_item(item, "editorial candidate limit")
             for item in selected[candidate_limit:]
         )
         return selected[:candidate_limit], rejected
+    if not apply_budget:
+        return balanced_items(selected, profile), rejected
     result, budget_rejections = budget_items(selected, profile)
     rejected.extend(budget_rejections)
     return result, rejected

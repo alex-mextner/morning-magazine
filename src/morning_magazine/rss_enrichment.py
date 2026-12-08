@@ -161,7 +161,7 @@ def collect(spec, profile, now, assets_root):
             result["collection_failures"].append(_article_failure(url, exc))
     result["rss_intake"] = {
         "entries_scanned": scanned,
-        "articles_fetched": attempts,
+        "articles_attempted": attempts,
         "items": len(result["items"]),
     }
     return result

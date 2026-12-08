@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .content import IssueError
+from .content import IssueError, event_keys
 from . import ipp
 
 
@@ -38,9 +38,10 @@ def seen_events(connection, profile, day):
         (profile, since, day),
     )
     return {
-        item.get("event_id") or item["source"]["url"]
+        event
         for row in rows
         for item in json.loads(row["receipt"])["items"]
+        for event in event_keys(item)
     }
 
 

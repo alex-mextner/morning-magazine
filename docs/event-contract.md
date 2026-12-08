@@ -2,7 +2,7 @@
 
 Collectors produce a UTF-8 JSON object with `items` and optional `collection_failures`. The structural schema is [events.schema.json](events.schema.json). Runtime checks also enforce source spans, local image boundaries, editorial rules, timestamps, font coverage and printed-text fidelity. The schema alone does not make an edition ready.
 
-Every item needs `id`, `category`, `title`, `body`, `audience` and `source`. Store the actual original text in `source.text`, its author in `source.author` and a retrievable source link in `source.url`. An AI search answer is not original evidence. `source.observed_at` optionally records when a collector observed the source; it does not establish publication freshness. `source.published_at` or `event_at` must be an ISO 8601 timestamp with a timezone. `event_id` can identify one real event reported by several URLs; otherwise the source URL is the duplicate key.
+Every item needs `id`, `category`, `title`, `body`, `audience` and `source`. Store the actual original text in `source.text`, its author in `source.author` and a retrievable source link in `source.url`. An AI search answer is not original evidence. `source.observed_at` optionally records when a collector observed the source; it does not establish publication freshness. `source.published_at` or `event_at` must be an ISO 8601 timestamp with a timezone. `event_id` can identify one real event reported by several URLs; otherwise the source URL is the duplicate key. `source_event_ids` lists every contributing event in a grouped story; selection and printed history compare every identity, so a later overlapping subset is also a duplicate. Older Telegram receipts retain the same exact IDs in `source.messages`.
 
 ```json
 {
@@ -34,7 +34,7 @@ This is a structural example, not a real accomplishment. All public fixtures are
 | `quote` | An unchanged contiguous span of `source.text`. Newly selected model quotes are at most 12 words with a photo or 25 without one, at most two per edition; existing supplied quotes remain unchanged. Omit unused fields instead of supplying `null`. |
 | `image` | `{path, credit, rights}`. The JPEG, PNG or WebP file must exist under `--assets`; no traversal outside that directory. The layout scales to fit without cropping. `rights` records the collector's evidence; it does not confer a license. |
 | `chart` | `{unit, source, values: [{label, value}]}`. One to six finite nonnegative numeric values. The renderer draws actual bars. |
-| `audience` | Required: `public` or the exact profile ID. Missing, generic `personal`, and other reader IDs are excluded. |
+| `audience` | Required nonempty string: `public` or the exact profile ID. Missing, empty and non-string values are malformed items; generic `personal` and other reader IDs are excluded as different audiences. |
 | `page` | Optional preferred page 1–4. The packer may use another page to preserve complete copy; cover memes always stay on page 1. Long articles can continue across the two columns of one page. Whole stories without enough space are deferred, never clipped or shrunk. |
 | `importance` | Numeric secondary rank within the configured section priority. |
 
