@@ -4,14 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "morning-magazine"
-version = "0.2.0"
+version = "0.3.0"
 description = "A small, source-backed personal newspaper and home print service"
 requires-python = ">=3.11"
-dependencies = ["reportlab>=4.5.1,<5", "pypdf>=6.21.4,<7", "pillow>=13.0.0,<14"]
+dependencies = ["reportlab>=4.5.1,<5", "pypdf>=6.21.4,<7", "pillow>=13.0.0,<14", "opencv-python-headless>=4.14,<5", "pypdfium2>=5.15,<6"]
 license = {text = "MIT"}
 
 [project.scripts]
 morning-magazine = "morning_magazine.cli:main"
+morning-magazine-curation = "morning_magazine.curation_cli:main"
+morning-magazine-documents = "morning_magazine.document_worker:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

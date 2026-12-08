@@ -1,0 +1,10 @@
+[Unit]
+Description=Deliver selected Morning Magazine PDF for %i through the native owner bot
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/.local/share/morning-magazine/venv/bin/morning-magazine-documents --config %h/.config/morning-magazine/%i-documents.json --state %h/.local/share/morning-magazine/documents.sqlite3 --spool %h/.local/share/morning-magazine/document-spool
+TimeoutStartSec=4min
+NoNewPrivileges=true

@@ -115,6 +115,9 @@ class EditorialOmissionTests(unittest.TestCase):
             "morning_magazine.editor.anthropic", return_value=answer
         ) as provider, patch(
             "morning_magazine.editor.lint", return_value={"complete": True}
+        ), patch(
+            "morning_magazine.cli.visual_quality.inspect_pdf",
+            return_value={"complete": True, "verdict": "pass"},
         ):
             result = cli.build(args, profile)
         self.assertEqual(provider.call_count, 1)
