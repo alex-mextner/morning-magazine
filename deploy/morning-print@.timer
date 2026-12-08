@@ -1,0 +1,11 @@
+[Unit]
+Description=Print Morning Magazine at 11 Belgrade time
+
+[Timer]
+OnCalendar=*-*-* 11:00:00 Europe/Belgrade
+Persistent=false
+AccuracySec=1s
+Unit=morning-print@%i.service
+
+[Install]
+WantedBy=timers.target

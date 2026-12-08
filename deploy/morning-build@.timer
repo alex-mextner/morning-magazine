@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare Morning Magazine overnight
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Europe/Belgrade
+Persistent=false
+AccuracySec=30s
+Unit=morning-build@%i.service
+
+[Install]
+WantedBy=timers.target

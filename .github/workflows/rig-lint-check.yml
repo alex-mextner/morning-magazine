@@ -1,0 +1,91 @@
+# Managed by Rig. Class: generated. Source of truth: global Rig config (lint_checks) + rig.yaml.
+# Do not edit directly: `rig apply` reconciles the whole file (rig is installed from lint_checks.ci.rig_source).
+name: rig-lint-check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-check:
+    name: lint-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned cccc v1.8.4 (digest-verified)
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$tmp/cccc.tar.gz" https://github.com/moznion/cccc/releases/download/v1.8.4/cccc-v1.8.4-x86_64-unknown-linux-musl.tar.gz
+          echo "64b3084e05cf2f75d4af57268a2b898526c04be7bc31d0a36708081b13a64f97  $tmp/cccc.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/cccc.tar.gz" -C "$tmp" cccc
+          echo "e09bc0ec6e9b8e55a57188b0137fdb38a11bba3cc115be8f6ef28df7f4a1d578  $tmp/cccc" | sha256sum -c -
+          # the same lookup rig itself uses: ${XDG_DATA_HOME:-~/.local/share}/rig/cccc/v<version>/cccc
+          dest="${XDG_DATA_HOME:-$HOME/.local/share}/rig/cccc/v1.8.4"
+          mkdir -p "$dest"
+          install -m 0755 "$tmp/cccc" "$dest/cccc"
+      - name: Install rig from the pinned commit
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/rig-venv"
+          "$RUNNER_TEMP/rig-venv/bin/pip" install --quiet "git+https://git.hyperide.ai/ultrabricks/rig-cli@1d029bc20bb0f4ac5335b59e0712b6287c529024"
+          echo "$RUNNER_TEMP/rig-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/rig-venv/bin/rig" lint check --help > "$RUNNER_TEMP/rig-lint-help.txt"
+          if ! grep -q -- --base "$RUNNER_TEMP/rig-lint-help.txt"; then
+            echo "::error::lint_checks.ci.rig_source predates the 0.84.0 base/head feature; update it to a published feature commit."
+            exit 2
+          fi
+      - name: Install pinned readability advisory runtime
+        continue-on-error: true
+        run: '"$RUNNER_TEMP/rig-venv/bin/python" -I -c "from riglib import codehygiene_install; codehygiene_install.install()"'
+      - name: rig lint check (exact base/head)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          export GIT_NO_REPLACE_OBJECTS=1
+          fail_scope() { echo "::error::$*" >&2; exit 2; }
+          EVENT_NAME="${EVENT_NAME:-}"
+          BASE_SHA="${BASE_SHA:-}"
+          case "$EVENT_NAME" in
+            pull_request|push)
+              [ -n "$BASE_SHA" ] || fail_scope "event base commit is required for $EVENT_NAME"
+              ;;
+            workflow_dispatch) ;;
+            *) fail_scope "unsupported lint event: ${EVENT_NAME:-<empty>}" ;;
+          esac
+          is_commit() {
+            [[ "$1" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && git cat-file -e "$1^{commit}" 2>/dev/null
+          }
+          is_commit "$HEAD_SHA" || fail_scope "head commit is unavailable; fetch the exact event head before retrying"
+          [ "$(git rev-parse --is-shallow-repository)" = false ] || fail_scope "lint comparison requires complete Git history"
+          EVENT_BASE_SHA="$BASE_SHA"
+          if [ "$EVENT_NAME" = pull_request ]; then
+            is_commit "$BASE_SHA" || fail_scope "event base commit is unavailable; fetch that exact commit before retrying"
+            BASE_SHA="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" || fail_scope "PR revisions have no common ancestor"
+            is_commit "$BASE_SHA" || fail_scope "PR revisions do not have one unambiguous merge base"
+          elif [ "$EVENT_NAME" = workflow_dispatch ] && [ -z "$BASE_SHA" ]; then
+            ancestry="$(git rev-list --parents -n 1 "$HEAD_SHA")"
+            read -r -a parents <<< "$ancestry"
+            BASE_SHA="${parents[1]:-empty}"
+          elif [ "$EVENT_NAME" = push ] && [[ "$BASE_SHA" =~ ^(0{40}|0{64})$ ]]; then
+            BASE_SHA=empty
+          fi
+          if [ "$BASE_SHA" != empty ]; then
+            is_commit "$BASE_SHA" || fail_scope "event base commit is unavailable; fetch that exact commit before retrying"
+          fi
+          echo "lint-check revisions: event=$EVENT_NAME event_base=$EVENT_BASE_SHA base=$BASE_SHA head=$HEAD_SHA" >&2
+          rig lint check --base "$BASE_SHA" --head "$HEAD_SHA" --json | tee "$RUNNER_TEMP/rig-lint-check.json"
+
