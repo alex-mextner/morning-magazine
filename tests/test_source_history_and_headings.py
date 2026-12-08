@@ -81,6 +81,76 @@ class HistoricalMessageMetadataTests(unittest.TestCase):
             content.event_keys(story), {"tg:peer:7", "tg:peer:8", "tg:peer:9"}
         )
 
+    def test_legacy_contributing_ids_keep_only_nonblank_strings_from_lists(self):
+        cases = (
+            (None, set()),
+            (False, set()),
+            (7, set()),
+            ("tg:peer:8", set()),
+            ({"tg:peer:8": True}, set()),
+            ([], set()),
+            (["tg:peer:8", None, 7, {}, [], "", "  "], {"tg:peer:8"}),
+        )
+        for identities, expected in cases:
+            with self.subTest(identities=identities):
+                story = telegram_story([])
+                story["source"]["published_at"] = "2026-12-07T10:00:00Z"
+                story["source_event_ids"] = identities
+                connection = state.connect(":memory:")
+                try:
+                    connection.execute(
+                        "INSERT INTO editions(profile, day, status, receipt) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            "reader",
+                            "2026-12-07",
+                            "submitted",
+                            json.dumps({"items": [story]}),
+                        ),
+                    )
+                    seen = state.seen_events(connection, "reader", "2026-12-08")
+                    self.assertEqual(seen, {"tg:peer:7"} | expected)
+                finally:
+                    connection.close()
+                # Current input remains strict even though old optional metadata
+                # cannot be allowed to break every later history replay.
+                selected, rejected = content.select_items([story], PROFILE, NOW)
+                self.assertEqual(selected, [])
+                self.assertTrue(rejected[0]["reason"].startswith("invalid item:"))
+
+    def test_blank_message_ids_do_not_deduplicate_unrelated_stories(self):
+        for blank in ("", "  ", "\t\n"):
+            with self.subTest(blank=blank):
+                old = telegram_story([{"id": blank}, {"id": "tg:old:8"}])
+                old["source"]["published_at"] = "2026-12-07T10:00:00Z"
+                connection = state.connect(":memory:")
+                try:
+                    connection.execute(
+                        "INSERT INTO editions(profile, day, status, receipt) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            "reader",
+                            "2026-12-07",
+                            "submitted",
+                            json.dumps({"items": [old]}),
+                        ),
+                    )
+                    seen = state.seen_events(connection, "reader", "2026-12-08")
+                finally:
+                    connection.close()
+                self.assertEqual(seen, {"tg:peer:7", "tg:old:8"})
+                current = telegram_story([{"id": blank}, {"id": "tg:new:9"}])
+                current["id"] = "unrelated"
+                current["event_id"] = "tg:new:999"
+                current["source"]["url"] = "https://example.org/unrelated"
+                selected, rejected = content.select_items([current], PROFILE, NOW, seen)
+                self.assertEqual([story["id"] for story in selected], ["unrelated"])
+                self.assertEqual(rejected, [])
+                current["source"]["messages"].append({"id": "tg:old:8"})
+                selected, rejected = content.select_items([current], PROFILE, NOW, seen)
+                self.assertEqual(selected, [])
+                self.assertEqual(rejected[0]["reason"], "duplicate")
+
 
 class ArticleHeadingEvidenceTests(unittest.TestCase):
     BODY = "Completed source evidence with documented details. " * 8

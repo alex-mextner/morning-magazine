@@ -209,10 +209,16 @@ def _validate_source_event_ids(item):
         raise IssueError("source_event_ids must be unique")
 
 
+def _nonblank_identity(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
 def event_keys(item):
     keys = {item.get("event_id") or item["source"]["url"]}
-    keys.update(item.get("source_event_ids", []))
-    # Earlier receipts allowed absent or non-list optional message metadata.
+    # Historical receipts can contain unvalidated optional identity metadata.
+    identities = item.get("source_event_ids")
+    if isinstance(identities, list):
+        keys.update(identity for identity in identities if _nonblank_identity(identity))
     messages = item["source"].get("messages")
     if item["source"].get("evidence_kind") == "telegram_report" and isinstance(
         messages, list
@@ -220,7 +226,7 @@ def event_keys(item):
         keys.update(
             message["id"]
             for message in messages
-            if isinstance(message, dict) and isinstance(message.get("id"), str)
+            if isinstance(message, dict) and _nonblank_identity(message.get("id"))
         )
     return keys
 

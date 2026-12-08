@@ -229,6 +229,7 @@ class EditorialAdmissionTests(unittest.TestCase):
     def test_identical_prompt_key_keeps_existing_shared_uncertainty(self):
         with tempfile.TemporaryDirectory() as directory:
             args = SimpleNamespace(edit=True, output=directory)
+            original_request = None
             with patch.object(
                 editor, "anthropic", side_effect=IssueError("uncertain transport")
             ) as provider:
@@ -242,10 +243,119 @@ class EditorialAdmissionTests(unittest.TestCase):
                             NOW,
                             [],
                         )
+                    request = next(
+                        Path(directory).glob(".edit-cache/*.request.json")
+                    ).read_bytes()
+                    if original_request is None:
+                        original_request = request
+                    else:
+                        self.assertEqual(request, original_request)
                 self.assertEqual(provider.call_count, 1)
             self.assertEqual(
                 len(list(Path(directory).glob(".edit-cache/*.attempt"))), 1
             )
+
+    def test_large_uncertain_request_replays_and_scopes_with_one_size_bound(self):
+        self.originals[0]["source"]["text"] = "x" * 1_800_000
+        for profile, now in (
+            (self.profile, NOW + timedelta(days=1)),
+            ({**self.profile, "id": "another"}, NOW),
+        ):
+            with (
+                self.subTest(profile=profile, now=now),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                cache = Path(directory)
+                self.failed_attempt(cache)
+                self.assertGreater(
+                    (cache / "first.request.json").stat().st_size, 5_000_000
+                )
+                with patch.object(editor, "anthropic") as provider:
+                    with self.assertRaisesRegex(IssueError, "outcome is uncertain"):
+                        cli.editorial_response(
+                            cache, "first", self.originals, self.profile, NOW
+                        )
+                provider.assert_not_called()
+                with patch.object(
+                    editor, "anthropic", return_value=answer([item()])
+                ) as provider:
+                    cli.editorial_response(cache, "new", [item()], profile, now)
+                self.assertEqual(provider.call_count, 1)
+
+    def test_request_above_bound_is_rejected_before_reservation_or_provider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            with (
+                patch.object(cli, "EDITORIAL_REQUEST_MAX_BYTES", 1024),
+                patch.object(editor, "anthropic") as provider,
+            ):
+                with self.assertRaisesRegex(IssueError, "Editorial request exceeds"):
+                    cli.editorial_response(
+                        cache, "large", self.originals, self.profile, NOW
+                    )
+            provider.assert_not_called()
+            self.assertFalse(list(cache.glob("*.attempt")))
+            self.assertFalse(list(cache.glob("*.request.json")))
+
+    def test_new_owner_after_http_rejection_gets_new_receipt_and_keeps_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            with patch.object(
+                editor, "anthropic", side_effect=editor.ProviderRejected(401)
+            ):
+                with self.assertRaises(editor.ProviderRejected):
+                    cli.editorial_response(
+                        cache, "shared", self.originals, self.profile, NOW
+                    )
+            original = (cache / "shared.request.json").read_bytes()
+            self.assertFalse((cache / "shared.attempt").exists())
+            another = {**self.profile, "id": "another"}
+            self.failed_attempt(cache, key="shared", profile=another)
+            current = json.loads((cache / "shared.request.json").read_text())
+            self.assertEqual(current["profile_id"], "another")
+            history = list((cache / ".request-history").glob("*.json"))
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0].read_bytes(), original)
+            self.assertEqual(history[0].stat().st_mode & 0o777, 0o600)
+            with patch.object(editor, "anthropic") as provider:
+                with self.assertRaisesRegex(IssueError, "outcome is uncertain"):
+                    cli.editorial_response(
+                        cache, "changed", self.originals, another, NOW
+                    )
+            provider.assert_not_called()
+
+    def test_failed_pre_dispatch_persistence_releases_only_its_new_reservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            self.failed_attempt(
+                cache, key="other", profile={**self.profile, "id": "other"}
+            )
+            unrelated = {path.name: path.read_bytes() for path in cache.glob("other.*")}
+            with patch.object(
+                editor, "anthropic", side_effect=editor.ProviderRejected(401)
+            ):
+                with self.assertRaises(editor.ProviderRejected):
+                    cli.editorial_response(
+                        cache, "new", self.originals, self.profile, NOW
+                    )
+            original = (cache / "new.request.json").read_bytes()
+            with (
+                patch.object(cli, "cache_json", side_effect=OSError("disk full")),
+                patch.object(editor, "anthropic") as provider,
+            ):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    cli.editorial_response(
+                        cache,
+                        "new",
+                        self.originals,
+                        self.profile,
+                        NOW + timedelta(seconds=1),
+                    )
+            provider.assert_not_called()
+            self.assertFalse((cache / "new.attempt").exists())
+            self.assertEqual((cache / "new.request.json").read_bytes(), original)
+            for name, contents in unrelated.items():
+                self.assertEqual((cache / name).read_bytes(), contents)
 
     def test_two_prompt_keys_cannot_both_reserve_during_the_scan_gap(self):
         scanned, release_scan, second_scanned = (threading.Event() for _ in range(3))

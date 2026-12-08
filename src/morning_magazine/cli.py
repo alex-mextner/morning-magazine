@@ -22,6 +22,7 @@ from .content import (
 from .runlog import RunLog
 
 SOURCE_SNAPSHOT_MAX_BYTES = 20_000_000
+EDITORIAL_REQUEST_MAX_BYTES = 20_000_000
 
 
 def emit(value):
@@ -88,12 +89,17 @@ def build_payload(args, profile, now, assets, input_payload=None):
     return payload
 
 
-def cache_json(path, value, max_bytes=None):
+def cache_bytes(value, max_bytes=None, description="Source snapshot"):
     data = json.dumps(value, ensure_ascii=False).encode("utf-8")
     if max_bytes is not None and len(data) > max_bytes:
         raise IssueError(
-            f"Source snapshot exceeds {max_bytes / 1_000_000:g} MB; reduce source intake"
+            f"{description} exceeds {max_bytes / 1_000_000:g} MB; reduce source intake"
         )
+    return data
+
+
+def cache_json(path, value, max_bytes=None, description="Source snapshot"):
+    data = cache_bytes(value, max_bytes, description)
     descriptor, filename = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     temporary = Path(filename)
     try:
@@ -166,7 +172,7 @@ def prepare_editorial_request(cache, key, selected, profile, now, context=None):
     request["request_digest"] = digest(request)
     path = cache / (key + ".request.json")
     if path.exists():
-        saved = load_json(path)
+        saved = load_json(path, max_bytes=EDITORIAL_REQUEST_MAX_BYTES)
         stored_digest = saved.pop("request_digest", None)
         if stored_digest != digest(saved):
             raise IssueError("Saved editorial request digest does not match")
@@ -195,7 +201,7 @@ def _attempt_request(attempted):
     path = attempted.with_suffix(".request.json")
     if not path.exists():
         return {}
-    request = load_json(path)
+    request = load_json(path, max_bytes=EDITORIAL_REQUEST_MAX_BYTES)
     if not isinstance(request, dict):
         raise IssueError(f"Uncertain editorial request is invalid; inspect {path}")
     stored_digest = request.pop("request_digest", None)
@@ -277,6 +283,44 @@ def check_editorial_attempts(cache, profile, now):
         )
 
 
+def write_editorial_request(path, request):
+    if path.exists():
+        previous = load_json(path, max_bytes=EDITORIAL_REQUEST_MAX_BYTES)
+        if previous != request:
+            history = path.parent / ".request-history"
+            history.mkdir(mode=0o700, exist_ok=True)
+            prior = history / f"{path.stem}-{digest(previous)}.json"
+            if prior.exists():
+                if load_json(prior, max_bytes=EDITORIAL_REQUEST_MAX_BYTES) != previous:
+                    raise IssueError("Saved editorial request history does not match")
+            else:
+                cache_json(
+                    prior, previous, EDITORIAL_REQUEST_MAX_BYTES, "Editorial request"
+                )
+    cache_json(path, request, EDITORIAL_REQUEST_MAX_BYTES, "Editorial request")
+
+
+def reserve_editorial_request(attempted, request_path, request, now):
+    # Reject oversized input before reserving a call or changing its audit record.
+    cache_bytes(request, EDITORIAL_REQUEST_MAX_BYTES, "Editorial request")
+    try:
+        descriptor = os.open(attempted, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise IssueError(
+            f"Editorial outcome is uncertain; inspect {attempted} before another billed call"
+        ) from exc
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(now.isoformat())
+            stream.flush()
+            os.fsync(stream.fileno())
+        write_editorial_request(request_path, request)
+    except Exception:
+        # This process owns the new marker and has not dispatched the provider.
+        attempted.unlink(missing_ok=True)
+        raise
+
+
 def editorial_response(cache, key, selected, profile, now, context=None):
     raw, attempted = cache / (key + ".response.json"), cache / (key + ".attempt")
     retry_after = cache / (key + ".retry-after")
@@ -289,18 +333,7 @@ def editorial_response(cache, key, selected, profile, now, context=None):
         editor.check_retry_after(retry_after, now)
         editor.require_api_key(profile)
         check_editorial_attempts(cache, profile, now)
-        if not request_path.exists():
-            cache_json(request_path, request)
-        try:
-            descriptor = os.open(attempted, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(descriptor, "w") as stream:
-                stream.write(now.isoformat())
-                stream.flush()
-                os.fsync(stream.fileno())
-        except FileExistsError as exc:
-            raise IssueError(
-                f"Editorial outcome is uncertain; inspect {attempted} before another billed call"
-            ) from exc
+        reserve_editorial_request(attempted, request_path, request, now)
     try:
         response = editor.anthropic(prompt, profile, max_tokens=12000)
     except editor.ProviderRejected as exc:

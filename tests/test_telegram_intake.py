@@ -290,7 +290,9 @@ class TelegramTests(unittest.TestCase):
             config, output = base / "config.json", base / "events.json"
             config.write_text(json.dumps(CONFIG))
             output.write_text('{"items":[{"id":"stale"}]}')
-            os.chmod(output, 0o640)
+            # Even an owner-read-only stale file must be replaced atomically.
+            os.chmod(output, 0o400)
+            previous_inode = output.stat().st_ino
             with patch.object(
                 intake, "collect", side_effect=IssueError("Controlled failure")
             ):
@@ -306,6 +308,7 @@ class TelegramTests(unittest.TestCase):
                 )
             self.assertEqual(result, 2)
             self.assertEqual(json.loads(output.read_text())["items"], [])
+            self.assertNotEqual(output.stat().st_ino, previous_inode)
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
 
 
