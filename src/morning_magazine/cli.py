@@ -606,10 +606,12 @@ def build(args, profile):
     content_hash = digest(
         {"profile": profile, "date": day, "items": selected, "draft": draft}
     )
-    destination = (
-        Path(args.output).resolve() / profile["id"] / (day + "-" + content_hash[:12])
+    edition_root = Path(args.output).resolve() / profile["id"]
+    edition_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Only state.save publishes these new files; an older ready row stays intact.
+    destination = Path(
+        tempfile.mkdtemp(prefix=day + "-" + content_hash[:12] + "-", dir=edition_root)
     )
-    destination.mkdir(parents=True, exist_ok=True)
     reader, booklet = destination / "reader-a5.pdf", destination / "booklet-a4.pdf"
     receipt["layout"] = layout.render(
         selected, profile, day, reader, assets, draft=draft

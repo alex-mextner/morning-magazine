@@ -89,6 +89,47 @@ class FinalReviewTests(unittest.TestCase):
                 connection.execute("SELECT status FROM editions").fetchone()[0], "ready"
             )
 
+    def test_same_input_rebuild_never_overwrites_ready_artifacts(self):
+        def partial_booklet(reader, booklet):
+            booklet.write_bytes(b"interrupted booklet")
+            raise OSError("interrupted write")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input.json"
+            source.write_text(json.dumps({"items": [item()]}))
+            args, profile = self.args(root, source, editing=False), self.profile()
+            connection = state.connect(root / "state.db")
+            self.addCleanup(connection.close)
+            with (
+                patch("morning_magazine.cli.datetime", wraps=datetime) as clock,
+                patch.object(editor, "lint", return_value={"complete": True}) as lint,
+            ):
+                clock.now.return_value = NOW
+                first = cli.build(args, profile)
+                original = {
+                    path: path.read_bytes()
+                    for path in Path(first["reader_pdf"]).parent.iterdir()
+                }
+                with patch.object(layout, "impose", side_effect=partial_booklet):
+                    with self.assertRaisesRegex(OSError, "interrupted write"):
+                        cli.build(args, profile)
+                row, pdf = state.ready_pdf(connection, profile, "2026-12-06")
+                self.assertEqual(row["pdf"], first["booklet_pdf"])
+                self.assertEqual(pdf, original[Path(first["booklet_pdf"])])
+                for path, contents in original.items():
+                    self.assertEqual(path.read_bytes(), contents)
+
+                second = cli.build(args, profile)
+                self.assertEqual(first["content_hash"], second["content_hash"])
+                self.assertNotEqual(first["booklet_pdf"], second["booklet_pdf"])
+                row, pdf = state.ready_pdf(connection, profile, "2026-12-06")
+                self.assertEqual(row["pdf"], second["booklet_pdf"])
+                self.assertEqual(pdf, Path(second["booklet_pdf"]).read_bytes())
+                self.assertEqual(lint.call_count, 3)
+                for path, contents in original.items():
+                    self.assertEqual(path.read_bytes(), contents)
+
     def test_every_group_message_is_deduplicated_with_legacy_receipts(self):
         for modern in (False, True):
             with (
