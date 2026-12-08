@@ -1,11 +1,12 @@
 # Morning Magazine
 
-A personal Russian newspaper: four A5 pages, printed as one duplex A4 sheet and folded in half. Preparation runs overnight; printing has its own 11:00 Europe/Belgrade timer.
+A Russian newspaper with source-backed articles and reader selection in Telegram. The digest arrives at 11:00 Europe/Belgrade; the reader chooses articles and requests a PDF. Printing is a separate, paused action for curated profiles.
 
 The engine is public. Actual profiles, conversations, credentials, source archives and editions belong outside this repository.
 
 ## Included
 
+- A private candidate pool, duplicate grouping across sources and days, reversible Telegram choices and a selected-only PDF queue. Confirmed exposure, skip and explicit preference remain separate. See [curation](docs/curation.md).
 - JSON events and public RSS/Atom with original text, author, source URL and publication time.
 - Optional Anthropic web-search discovery, followed by fetching real primary pages. Search prose never becomes evidence. Missing publication dates, stale pages and incomplete extraction are rejected.
 - Separate reader profiles, topic pools before candidate ranking, audience checks and duplicate suppression across editions.
@@ -22,7 +23,7 @@ Instagram and Threads collectors are **not implemented**. Telegram intake requir
 
 ## Install and preview
 
-Requires Python 3.11+, ReportLab, pypdf, Pillow and DejaVu TrueType fonts (`fonts-dejavu-core` and `fonts-dejavu-extra` on Debian/Ubuntu). Default font directory: `/usr/share/fonts/truetype/dejavu`; override `font_dir` if needed.
+Requires Python 3.11+, ReportLab, pypdf, Pillow, OpenCV, PDFium and DejaVu TrueType fonts (`fonts-dejavu-core` and `fonts-dejavu-extra` on Debian/Ubuntu). Default font directory: `/usr/share/fonts/truetype/dejavu`; override `font_dir` if needed.
 
 ```sh
 python3 -m venv .venv
@@ -71,7 +72,7 @@ morning-magazine print --profile /private/ultra.json \
 
 These commands never print: direct IPP uses Get-Printer-Attributes and Validate-Job. CUPS dry-run only shows argv. Missing editions and already-submitted editions return an explicit `skipped` result. The real `print` accepts today's ready edition only, during the configured 11:00–11:20 window. `submitted` means accepted by the print system, not a confirmed physical sheet. `reserved` after a crash or `uncertain` after a timeout requires inspection; no automatic reset is provided.
 
-User-service templates in `deploy/` prepare at 03:30 and print at 11:00 Europe/Belgrade. `Persistent=false` prevents catch-up after a late reboot. They expect the executable in `~/.local/share/morning-magazine/venv`. Copy them to `~/.config/systemd/user`, reload the user manager, then enable the two `@ultra.timer` units after setup. Installation alone enables nothing. Verify that the user manager remains running. Errors are in the journal/CLI; notifications are not implemented.
+For curated readers, install `morning-curation@.service` and `morning-digest@.timer` on the newspaper host. The digest timer runs at 11:00 Europe/Belgrade with `Persistent=false`. Install `morning-documents@.timer` on the existing Telegram owner host; it pulls only gated selected PDFs through the established SSH route. They expect the executable in `~/.local/share/morning-magazine/venv`. Keep legacy `morning-build@.timer` and `morning-print@.timer` disabled, and the print service masked while printing is paused. Installation alone enables nothing. Private configuration, exact owner/topic verification and receipt reconciliation are described in [curation](docs/curation.md).
 
 ## Validation and limits
 

@@ -256,26 +256,25 @@ class LayoutAndProtocolTests(unittest.TestCase):
                     folder,
                 )
 
-    def test_six_stories_reach_all_four_pages(self):
+    def test_six_short_stories_form_a_compact_reader_preview(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "six.pdf"
             items = [
                 {**item(), "id": str(index), "title": f"Заметка номер {index}"}
                 for index in range(6)
             ]
-            layout.render(
+            receipt = layout.render_preview(
                 items,
                 load_json(ROOT / "profiles/ultra.json"),
                 "2026-12-06",
                 path,
                 folder,
             )
-            self.assertTrue(
-                all(
-                    "Заметка номер" in page.extract_text()
-                    for page in PdfReader(path).pages
-                )
-            )
+            self.assertEqual(receipt["pages"], 1)
+            self.assertFalse(receipt["print_ready"])
+            text = PdfReader(path).pages[0].extract_text()
+            for index in range(6):
+                self.assertIn(f"Заметка номер {index}", text)
 
     def test_ipp_decodes_job_and_refuses_error(self):
         packet = (

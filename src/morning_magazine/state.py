@@ -171,6 +171,15 @@ def cups_submit(argv, pdf_bytes, runner):
 
 
 def submit(connection, profile, day, dry_run=False, now=None, runner=None):
+    if (
+        profile.get("curation", {}).get("enabled")
+        and profile.get("curation", {}).get("printing_enabled") is not True
+    ):
+        return {
+            "status": "paused",
+            "reason": "reader_paused_printing",
+            "dry_run": dry_run,
+        }
     now, window_open = print_window(profile, day, now)
     prior = connection.execute(
         "SELECT status,job_id FROM editions WHERE profile=? AND day=?",

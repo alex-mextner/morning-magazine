@@ -10,7 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import collectors, editor, ipp, layout, state, live_sources
+from . import collectors, editor, ipp, layout, state, live_sources, visual_quality
 from .content import (
     IssueError,
     digest,
@@ -350,7 +350,9 @@ def edit_cached(args, profile, selected, day, now, rejected=None):
     editable = editor.editable_items(selected)
     if not editable:
         return selected, {}
-    if not editor.full_copy_limit(selected, profile):
+    if not profile.get("_curation_selected") and not editor.full_copy_limit(
+        selected, profile
+    ):
         return editor.locked_selection(selected, rejected)
     cache = Path(args.output).resolve() / ".edit-cache"
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -546,7 +548,29 @@ def fit_for_publication(args, selected, rejected, profile, day, assets):
     )
 
 
+def require_publication_density(receipt, destination, draft):
+    if not draft and (
+        receipt["visual"].get("complete") is not True
+        or receipt["visual"].get("verdict") != "pass"
+    ):
+        cache_json(
+            destination / "receipt.json",
+            {**receipt, "status": "blocked", "stage": "visual"},
+        )
+        raise IssueError(
+            f"Layout density blocks publication; inspect {destination / 'visual'}"
+        )
+
+
+def require_automatic_build_allowed(args, profile):
+    if profile.get("curation", {}).get("enabled") and not (args.demo or args.draft):
+        raise IssueError(
+            "This reader uses Telegram selections; assemble the approved queue through curation"
+        )
+
+
 def build(args, profile):
+    require_automatic_build_allowed(args, profile)
     now = datetime.now(ZoneInfo(profile.get("timezone", "Europe/Belgrade")))
     day = args.date or now.date().isoformat()
     datetime.fromisoformat(day)
@@ -616,6 +640,10 @@ def build(args, profile):
     receipt["layout"] = layout.render(
         selected, profile, day, reader, assets, draft=draft
     )
+    receipt["visual"] = visual_quality.inspect_pdf(
+        reader, output_dir=destination / "visual", expected_pages=4
+    )
+    require_publication_density(receipt, destination, draft)
     layout.impose(reader, booklet)
     receipt["content_hash"] = content_hash
     (destination / "receipt.json").write_text(

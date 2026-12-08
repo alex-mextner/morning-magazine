@@ -266,12 +266,42 @@ def validate_item(item, assets_root):
     _validate_selection_fields(item)
     _validate_flags(item)
     _validate_timestamps(item)
+    _validate_curation_metadata(item)
     if item.get("image"):
         _validate_image(item["image"], assets_root)
     if item.get("chart"):
         _validate_chart(item["chart"])
     validate_cover_meme(item)
     return item
+
+
+def _validate_curation_metadata(item):
+    source = item["source"]
+    if "topics" in source:
+        topics = source["topics"]
+        if (
+            not isinstance(topics, list)
+            or len(topics) > 16
+            or any(
+                not isinstance(topic, str) or not topic.strip() or len(topic) > 80
+                for topic in topics
+            )
+        ):
+            raise IssueError(
+                "Source topics must be a bounded array of nonempty strings"
+            )
+    if "schedule" in item:
+        schedule = item["schedule"]
+        if not isinstance(schedule, dict) or not isinstance(
+            schedule.get("starts_at"), str
+        ):
+            raise IssueError("Schedule requires a timezone-aware starts_at timestamp")
+        starts = timestamp(schedule["starts_at"])
+        if "ends_at" in schedule and (
+            not isinstance(schedule["ends_at"], str)
+            or timestamp(schedule["ends_at"]) < starts
+        ):
+            raise IssueError("Schedule end must be at or after its start")
 
 
 def _common_rejection(item, profile, enabled, ids, events):

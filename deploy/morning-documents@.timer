@@ -1,0 +1,10 @@
+[Unit]
+Description=Deliver newly selected Morning Magazine PDFs
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=30s
+Unit=morning-documents@%i.service
+
+[Install]
+WantedBy=timers.target

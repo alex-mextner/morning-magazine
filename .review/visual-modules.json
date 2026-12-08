@@ -1,0 +1,12 @@
+{
+  "review_api": "review-visual/v1",
+  "modules": [
+    {
+      "name": "newspaper-density",
+      "runtime": "python",
+      "entry": ".review/newspaper_density.py",
+      "activates_on": ["newspaper", "magazine", "density"],
+      "description": "OpenCV verification of both newspaper content columns; large empty regions block publication."
+    }
+  ]
+}

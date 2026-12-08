@@ -1,0 +1,12 @@
+[Unit]
+Description=Send Morning Magazine choices to reader %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Europe/Belgrade
+EnvironmentFile=-%h/.config/morning-magazine/private.env
+ExecStart=%h/.local/share/morning-magazine/venv/bin/morning-magazine-curation digest --profile %h/.config/morning-magazine/%i.json --output %h/.local/share/morning-magazine/editions --state %h/.local/share/morning-magazine/curation.sqlite3 --collect --edit --limit 10
+TimeoutStartSec=25min
+NoNewPrivileges=true

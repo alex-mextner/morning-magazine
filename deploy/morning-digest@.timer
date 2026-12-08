@@ -1,0 +1,11 @@
+[Unit]
+Description=Morning Magazine selection digest
+
+[Timer]
+OnCalendar=*-*-* 11:00:00 Europe/Belgrade
+Persistent=false
+AccuracySec=30s
+Unit=morning-digest@%i.service
+
+[Install]
+WantedBy=timers.target

@@ -104,6 +104,10 @@ class FinalReviewTests(unittest.TestCase):
             with (
                 patch("morning_magazine.cli.datetime", wraps=datetime) as clock,
                 patch.object(editor, "lint", return_value={"complete": True}) as lint,
+                patch(
+                    "morning_magazine.cli.visual_quality.inspect_pdf",
+                    return_value={"complete": True, "verdict": "pass"},
+                ),
             ):
                 clock.now.return_value = NOW
                 first = cli.build(args, profile)
