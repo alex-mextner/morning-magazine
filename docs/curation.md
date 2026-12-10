@@ -94,6 +94,26 @@ Both card publication and selected PDF copy run real TextLint, including
 native, Vale, AIW-RU and non-truncated Laya checks. Operator-imported copy is labeled
 as operator copy and still goes through that gate.
 
+Digest cards are short: a title of at most 10 words and a summary of at most 80
+words, checked when the provider answer is reviewed; the summary limit is checked
+again when the card is stored. Accepted cards of an answer are stored even when
+another card in it is rejected, including a card that a complete TextLint check
+blocks. An unavailable or incomplete check is not a rejection: it stops card
+editing at that card and leaves the answer cached. An answer that names an
+unknown or repeated candidate is rejected whole. A parsed answer that breaks the
+card contract is moved to `.edit-cache/.response-rejected/` for audit instead of
+being replayed, and the digest re-requests only the missing cards once in the
+same run; if that answer is rejected too, the next run requests the missing cards
+again. An unparseable or truncated answer stays cached for a parser correction,
+as for editions. When card editing fails with a reported error (provider,
+TextLint, contract, file or configuration), the digest still goes out with the
+cards already stored and the run then fails visibly. Three rejected answers for
+the same input are re-requested; a fourth stays cached together with its attempt
+marker, so reruns of that input stop billing until both files are inspected.
+Meme candidates keep their locked title and body as the card: they pass the same
+card gate without a provider call, and one the gate refuses is skipped and listed
+under `locked_skipped` in the digest result.
+
 Selected PDFs use one to as many pages as their approved content needs. Every page
 gets the project OpenCV density report. Incomplete or blocked reports prevent PDF
 delivery, retain selected articles and generate a reader notice. Local failed

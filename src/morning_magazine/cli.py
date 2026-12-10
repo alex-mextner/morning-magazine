@@ -18,6 +18,7 @@ from .content import (
     rejected_item,
     select_items,
     validate_item,
+    validate_russian,
 )
 from .runlog import RunLog
 
@@ -344,6 +345,35 @@ def editorial_response(cache, key, selected, profile, now, context=None):
     return response, raw
 
 
+# Distinct rejected answers for one input that are re-requested; the next one
+# stays cached, so reruns of that input stop billing until it is inspected.
+REJECTED_RESPONSE_RETRIES = 3
+
+
+def quarantine_editorial_response(cache, raw, response):
+    """Keep a response that cannot satisfy the digest card contract for audit,
+    and remove it from replay so the next request bills again. No parser
+    correction can make a well-formed but contract-violating proposal
+    acceptable, so the certain outcome releases the attempt marker. Once more
+    than REJECTED_RESPONSE_RETRIES rejected responses for the same input are
+    kept, the newest one also stays cached and reruns replay it. Returns the
+    kept path and whether the next request will bill again."""
+    folder = cache / ".response-rejected"
+    folder.mkdir(exist_ok=True, mode=0o700)
+    stem = raw.name[: -len(".response.json")]
+    kept = folder / f"{stem}-{digest(response)}.json"
+    cache_json(kept, response)
+    if len(list(folder.glob(f"{stem}-*.json"))) > REJECTED_RESPONSE_RETRIES:
+        return kept, False
+    # Under the admission lock no concurrent run sees a half-removed outcome.
+    # The marker goes first: a crash between the two unlinks must leave a
+    # replayable response, never an attempt marker without an outcome.
+    with editorial_admission(cache):
+        (cache / (stem + ".attempt")).unlink(missing_ok=True)
+        raw.unlink(missing_ok=True)
+    return kept, True
+
+
 def edit_cached(args, profile, selected, day, now, rejected=None):
     if not args.edit:
         return selected, None
@@ -394,13 +424,6 @@ def validate_copy(selected, assets, demo):
                 raise IssueError(
                     f"{item['id']}: production copy is not predominantly Russian; inspect the input and saved editorial cache"
                 ) from exc
-
-
-def validate_russian(body):
-    letters = [x for x in body if x.isalpha()]
-    cyrillic = sum("А" <= x <= "я" or x in "Ёё" for x in letters)
-    if cyrillic < max(5, len(letters) * 0.35):
-        raise IssueError("Production copy must be predominantly Russian")
 
 
 def check_existing_build(connection, profile, day, preview):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "morning-magazine"
-version = "0.3.0"
+version = "0.3.1"
 description = "A small, source-backed personal newspaper and home print service"
 requires-python = ">=3.11"
 dependencies = ["reportlab>=4.5.1,<5", "pypdf>=6.21.4,<7", "pillow>=13.0.0,<14", "opencv-python-headless>=4.14,<5", "pypdfium2>=5.15,<6"]
