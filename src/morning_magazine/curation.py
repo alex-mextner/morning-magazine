@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .content import IssueError, _category_rejection, digest, timestamp, validate_item
 from . import curation_identity as identity
+from .editor import CARD_SUMMARY_CHAR_LIMIT, CARD_TITLE_CHAR_LIMIT, _validate_lint_report
 
 BUTTONS = [
     [
@@ -321,14 +322,16 @@ class Store:
             for key in ("title", "summary")
         ):
             raise IssueError("Card needs a title and summary")
-        if len(card["title"]) > 180 or len(card["summary"]) > 1200:
+        if (
+            len(card["title"]) > CARD_TITLE_CHAR_LIMIT
+            or len(card["summary"]) > CARD_SUMMARY_CHAR_LIMIT
+        ):
             raise IssueError("Card copy exceeds the digest budget")
         if (
             report.get("schema") != "morning-lint@1"
             or report.get("complete") is not True
         ):
             raise IssueError("Card needs a complete TextLint receipt")
-        from .editor import _validate_lint_report
 
         row = self.candidate(profile, candidate)
         articles = report.get("articles", [])

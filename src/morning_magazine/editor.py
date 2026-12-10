@@ -8,7 +8,12 @@ import urllib.request
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 
-from .content import IssueError, budget_items, rejected_item
+from .content import (
+    IssueError,
+    budget_items,
+    rejected_item,
+    validate_russian,
+)
 
 DEFAULT_LINT = [
     "text-lint",
@@ -20,6 +25,13 @@ DEFAULT_LINT = [
     "--format",
     "json",
 ]
+
+# Curation digest cards are short summaries; the card store imports these
+# limits, so an over-budget card is rejected with its editorial receipt before
+# it is stored.
+CARD_SUMMARY_WORD_LIMIT = 80
+CARD_TITLE_CHAR_LIMIT = 180
+CARD_SUMMARY_CHAR_LIMIT = 1200
 
 
 class ProviderRejected(IssueError):
@@ -38,6 +50,16 @@ class LintFailure(IssueError):
         self.report = report
         self.articles = articles or []
         super().__init__(message)
+
+
+class LintRejection(LintFailure):
+    """TextLint completed and blocked the copy itself, unlike an unavailable or
+    incomplete check, which says nothing about the copy."""
+
+
+class EditorialContractError(IssueError):
+    """A parsed provider answer that breaks the editorial contract; unlike an
+    unparseable or truncated one, no parser correction can make it usable."""
 
 
 def check_retry_after(path, now):
@@ -92,7 +114,16 @@ def _run_linter(item, argv):
     except json.JSONDecodeError as exc:
         raise LintFailure("TextLint did not return JSON") from exc
     if result.returncode:
-        raise LintFailure(
+        # TextLint exit 1 is a "block" verdict; only a complete report with that
+        # verdict proves that the copy itself was judged.
+        failure = (
+            LintRejection
+            if result.returncode == 1
+            and _complete_lint_report(report)
+            and report.get("verdict") == "block"
+            else LintFailure
+        )
+        raise failure(
             f"TextLint rejected {item['id']} (exit {result.returncode})", report
         )
     return report
@@ -113,15 +144,33 @@ def _validate_lint_engines(engines):
         )
 
 
-def _validate_lint_report(report, item, profile):
+def _complete_lint_report(report):
+    try:
+        _validate_lint_completeness(report)
+    except IssueError:
+        return False
+    return True
+
+
+def _validate_lint_completeness(report):
     if not isinstance(report, dict) or report.get("schema") != "text-lint/report@1":
         raise IssueError("TextLint returned an unknown report schema")
+    _validate_lint_engines(report.get("engines", {}))
+
+
+def _validate_lint_report(report, item, profile):
+    # Completeness first: a blocking verdict from an incomplete check says
+    # nothing about the copy and must not count as its rejection.
+    _validate_lint_completeness(report)
     allowed = (
         ("pass", "warn") if profile.get("textlint_allow_warnings", True) else ("pass",)
     )
-    if report.get("verdict") not in allowed:
-        raise IssueError(f"TextLint verdict blocks {item['id']}")
-    _validate_lint_engines(report.get("engines", {}))
+    verdict = report.get("verdict")
+    if verdict in allowed:
+        return
+    if verdict in ("block", "warn"):
+        raise LintRejection(f"TextLint verdict blocks {item['id']}", report)
+    raise IssueError(f"TextLint returned an unknown verdict for {item['id']}")
 
 
 def lint(items, profile):
@@ -142,7 +191,8 @@ def lint(items, profile):
                     "error": str(exc),
                 }
             )
-            raise LintFailure(str(exc), report, reports) from exc
+            failure = LintRejection if isinstance(exc, LintRejection) else LintFailure
+            raise failure(str(exc), report, reports) from exc
         reports.append({"id": item["id"], "title": item["title"], "report": report})
     return {"schema": "morning-lint@1", "complete": True, "articles": reports}
 
@@ -189,7 +239,9 @@ def anthropic(prompt, profile, search=False, max_tokens=6000):
         raise IssueError(f"Provider call failed: {type(exc).__name__}") from exc
 
 
-def _word_budget(item):
+def _word_budget(item, profile=None):
+    if profile is not None and profile.get("_curation_cards"):
+        return CARD_SUMMARY_WORD_LIMIT
     return 160 if item.get("image") else 220
 
 
@@ -326,8 +378,7 @@ def _unique_proposals(changed, expected):
     return mapping
 
 
-def _editorial_mapping(raw, items, rejected=None):
-    changed = json.loads(raw)
+def _editorial_mapping(changed, items, rejected=None):
     if not isinstance(changed, list):
         raise ValueError("not an array")
     mapping = _unique_proposals(changed, {item["id"] for item in items})
@@ -355,16 +406,32 @@ def _proposed_quote(item, proposal):
     return quote
 
 
-def _edited_item(item, proposal, quoted):
+def _check_card_copy(proposal):
+    # The card store enforces the same limits when the card is saved; reject
+    # here so the refusal carries an editorial receipt and the response can be
+    # quarantined instead of replaying a save failure forever.
+    if (
+        len(proposal["title"]) > CARD_TITLE_CHAR_LIMIT
+        or len(proposal["body"]) > CARD_SUMMARY_CHAR_LIMIT
+    ):
+        raise ValueError("copy exceeds its digest card size limit")
+    validate_russian(proposal["body"])
+
+
+def _edited_item(item, proposal, quoted, profile=None):
     if not all(
-        isinstance(proposal.get(k), str) and proposal[k] for k in ("title", "body")
+        isinstance(proposal.get(k), str) and proposal[k].strip()
+        for k in ("title", "body")
     ):
         raise ValueError("missing text")
     if (
-        len(proposal["body"].split()) > _word_budget(item)
+        len(proposal["body"].split()) > _word_budget(item, profile)
         or len(proposal["title"].split()) > 10
     ):
         raise ValueError("copy exceeds its layout budget")
+    cards = profile is not None and profile.get("_curation_cards")
+    if cards:
+        _check_card_copy(proposal)
     if (
         item["source"].get("evidence_kind") == "telegram_report"
         and item["source"]["author"].casefold() not in proposal["body"].casefold()
@@ -376,7 +443,7 @@ def _edited_item(item, proposal, quoted):
         "body": proposal["body"],
         "editorial_state": "ai_edited",
     }
-    quote = _proposed_quote(item, proposal) if quoted < 2 else None
+    quote = _proposed_quote(item, proposal) if quoted < 2 and not cards else None
     if quote:
         edited["quote"] = quote
         return edited, 1
@@ -411,7 +478,7 @@ def _omission_reason(proposal):
     return reason.strip()
 
 
-def _reviewed_item(item, proposal, quoted, rejected):
+def _reviewed_item(item, proposal, quoted, rejected, profile=None):
     try:
         reason = _omission_reason(proposal)
         if reason:
@@ -419,7 +486,7 @@ def _reviewed_item(item, proposal, quoted, rejected):
                 raise ValueError("editorial omission requires a rejection receipt")
             rejected.append(rejected_item(item, f"editorial omission: {reason}"))
             return None, 0
-        return _edited_item(item, proposal, quoted)
+        return _edited_item(item, proposal, quoted, profile)
     except (KeyError, ValueError, TypeError) as exc:
         if rejected is None:
             raise
@@ -427,14 +494,14 @@ def _reviewed_item(item, proposal, quoted, rejected):
         return None, 0
 
 
-def _reviewed_copy(items, mapping, rejected):
+def _reviewed_copy(items, mapping, rejected, profile=None):
     output = []
     quoted = sum(bool(item.get("quote")) for item in items)
     for item in editable_items(items):
         if item["id"] not in mapping:
             continue
         edited, added_quotes = _reviewed_item(
-            item, mapping[item["id"]], quoted, rejected
+            item, mapping[item["id"]], quoted, rejected, profile
         )
         if edited is None:
             continue
@@ -465,11 +532,16 @@ def edit(items, profile, response=None, rejected=None):
             return locked_selection(items, rejected)
         response = anthropic(request_prompt(items, profile), profile, max_tokens=12000)
     try:
-        raw = _response_text(response)
-        mapping = _editorial_mapping(raw, editable, rejected)
-        output = _reviewed_copy(items, mapping, rejected)
-        return merge_edited(items, output), response.get("usage", {})
+        changed = json.loads(_response_text(response))
     except (KeyError, ValueError, TypeError) as exc:
         raise IssueError(
+            "Provider did not return the required editorial contract"
+        ) from exc
+    try:
+        mapping = _editorial_mapping(changed, editable, rejected)
+        output = _reviewed_copy(items, mapping, rejected, profile)
+        return merge_edited(items, output), response.get("usage", {})
+    except (KeyError, ValueError, TypeError) as exc:
+        raise EditorialContractError(
             "Provider did not return the required editorial contract"
         ) from exc

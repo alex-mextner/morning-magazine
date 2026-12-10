@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +29,7 @@ from .cli import (
     required_sources,
     validate_copy,
 )
-from .content import IssueError, digest, load_json, timestamp
+from .content import EXPECTED_FAILURES, IssueError, digest, load_json, timestamp
 from .curation import Store, scope
 
 
@@ -364,17 +365,34 @@ def digest_once(args, profile, store, now):
     gathered = (
         collect(store, args, profile, now) if args.collect or args.input else None
     )
-    editing = (
-        curation_cards.prepare(store, profile, now, args.output, args.limit)
-        if args.edit
-        else None
-    )
-    envelopes = store.prepare_digest(profile, now, args.limit)
+    editing, failure = None, None
+    if args.edit:
+        try:
+            editing = curation_cards.prepare(
+                store, profile, now, args.output, args.limit
+            )
+        except EXPECTED_FAILURES as exc:
+            # Stored cards already passed the full gate and delivering them bills
+            # nothing, so they go out despite the editing failure; the run fails after.
+            failure = exc
+    try:
+        envelopes = store.prepare_digest(profile, now, args.limit)
+        delivery = curation_transport.deliver_pending(store, profile, now)
+    except EXPECTED_FAILURES as exc:
+        if failure is None:
+            raise
+        raise IssueError(f"{exc}; card editing had failed before: {failure}") from exc
+    if failure is not None:
+        statuses = dict(Counter(str(receipt.get("status")) for receipt in delivery))
+        raise IssueError(
+            f"{failure}; the digest was still prepared ({len(envelopes)} messages)"
+            f" and handed to delivery (receipts by status: {statuses})"
+        ) from failure
     return {
         "prepared": len(envelopes),
         "collected": gathered,
         "editing": editing,
-        "delivery": curation_transport.deliver_pending(store, profile, now),
+        "delivery": delivery,
     }
 
 
@@ -443,7 +461,7 @@ def main(argv=None):
     except StateBusy:
         emit({"schema": "morning-document@1", "status": "empty", "busy": True})
         return 0
-    except (IssueError, OSError, ValueError, KeyError, TypeError) as exc:
+    except EXPECTED_FAILURES as exc:
         print(
             json.dumps(
                 {"error": str(exc), "type": type(exc).__name__}, ensure_ascii=False

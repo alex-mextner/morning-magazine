@@ -12,6 +12,17 @@ class IssueError(ValueError):
     pass
 
 
+# Failures a command reports as a JSON error with exit 2 instead of a traceback.
+EXPECTED_FAILURES = (IssueError, OSError, ValueError, KeyError, TypeError)
+
+
+def validate_russian(body):
+    letters = [x for x in body if x.isalpha()]
+    cyrillic = sum("А" <= x <= "я" or x in "Ёё" for x in letters)
+    if cyrillic < max(5, len(letters) * 0.35):
+        raise IssueError("Production copy must be predominantly Russian")
+
+
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
