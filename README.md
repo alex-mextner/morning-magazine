@@ -90,7 +90,7 @@ For web discovery beyond the default technical sources, configure `research_doma
 
 When several verified source URLs describe the same event, `event_aliases` can map those exact URLs to one canonical event ID. Selection applies that identity to JSON, RSS and live sources, including URL keys from earlier printed editions. The first eligible report wins; its original URL, attribution and evidence remain intact. The mapping must reflect a verified shared event, not merely similar headlines.
 
-Optional adapters now include [dated RSS article and image intake](docs/rss-followup.md), [material forecast changes](docs/weather-followup.md), and an account-pinned, read-only [Telegram intake](docs/telegram-intake.md). Telegram runs at 03:00 before the 03:30 build when its separately installed timer is enabled. Its selections are reports from the named source; linked primary articles are not automatically verified.
+Optional adapters now include [dated RSS article and image intake](docs/rss-followup.md), [material forecast changes](docs/weather-followup.md), and an account-pinned, read-only [Telegram intake](docs/telegram-intake.md). Telegram runs at 03:10 before the 03:30 build when its separately installed timer is enabled. Its selections are reports from the named source; linked primary articles are not automatically verified.
 
 Source grounding is not a universal fact checker: context and causal claims still need editorial evaluation. Instagram, Threads and real pet/agent feeds still require authorized source wiring. Local preview/archive UI, reader feedback and printer calibration remain future work.
 

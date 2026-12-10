@@ -71,7 +71,7 @@ Inspect uncertain failures before allowing a later paid retry; timers must not e
 
 ## Overnight timer
 
-`morning-telegram@.service` / `.timer` runs at **03:00 Europe/Belgrade**, before the separate **03:30** build. Copy both units into `~/.config/systemd/user`, then:
+`morning-telegram@.service` / `.timer` runs at **03:10 Europe/Belgrade**, before the separate **03:30** build. It avoids 03:00, when home routers and access points commonly run their nightly restart and a `tg_command` routed over ssh cannot connect; the service timeout still ends before the build. An existing install keeps its old time until the timer is copied again and `systemctl --user daemon-reload` runs; `systemctl --user list-timers 'morning-telegram@*'` shows the next run. Copy both units into `~/.config/systemd/user`, then:
 
 ```sh
 systemctl --user daemon-reload

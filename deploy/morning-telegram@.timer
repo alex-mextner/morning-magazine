@@ -2,7 +2,10 @@
 Description=Read selected Telegram sources before the newspaper build
 
 [Timer]
-OnCalendar=*-*-* 03:00:00 Europe/Belgrade
+# 03:10, not 03:00: the reference install's home Wi-Fi access point restarts nightly at 03:00, and a
+# tg_command routed over ssh through it cannot connect then. Revisit if that schedule changes.
+# 03:10 plus TimeoutStartSec of the service still ends before the 03:30 build.
+OnCalendar=*-*-* 03:10:00 Europe/Belgrade
 Persistent=false
 AccuracySec=30s
 Unit=morning-telegram@%i.service
