@@ -1,7 +1,7 @@
 # Reader choices before an edition
 
 The newspaper keeps a private candidate pool and asks its reader what belongs in
-the next issue. Source collection may continue at 03:00 Europe/Belgrade. The new
+the next issue. Source collection may continue at 03:10 Europe/Belgrade. The new
 `morning-digest@.timer` sends a bounded selection digest at 11:00. The previous
 03:30 automatic build timer must remain disabled for a curated reader. Printing
 remains paused until the owner explicitly resumes it; digest and worker services
