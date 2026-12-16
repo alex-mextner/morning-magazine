@@ -1,9 +1,15 @@
 import base64
 import copy
 import hashlib
+import io
+import json
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import os
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -212,6 +218,103 @@ class DocumentWorkerTests(unittest.TestCase):
             credentials.update(TG_CHAT_ID="42", TG_BOT_TOKEN="200:another-test-bot")
             with self.assertRaisesRegex(IssueError, "verified newspaper owner"):
                 worker.native_environment(config)
+
+    def test_only_a_down_ssh_route_or_stall_is_a_transient_handoff_failure(self):
+        def ssh_error(message):
+            code = f"import sys; sys.stderr.write({message!r}); sys.exit(255)"
+            return [sys.executable, "-c", code]
+
+        for message in (
+            "ssh: connect to host h port 22: No route to host\n",
+            "ssh: connect to host h port 22: Connection timed out\n",
+            "ssh: Could not resolve hostname h: Name or service not known\n",
+            "Connection to h closed by remote host.\n",
+            "client_loop: send disconnect: Broken pipe\n",
+            "Timeout, server h not responding.\n",
+        ):
+            with self.assertRaises(worker.HandoffUnreachable):
+                worker.rpc(ssh_error(message))
+        for command, error in (
+            (ssh_error("Host key verification failed.\n"), "Host key"),
+            (
+                ssh_error("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n"),
+                "CHANGED",
+            ),
+            (ssh_error("Too many authentication failures\n"), "Too many"),
+            (ssh_error("ultra@h: Permission denied (publickey).\n"), "denied"),
+            (
+                ssh_error(
+                    "ultra@jump: Permission denied (publickey).\n"
+                    "Connection closed by UNKNOWN port 65535\n"
+                ),
+                "denied",
+            ),
+            ([sys.executable, "-c", "import sys; sys.exit(2)"], "bounded"),
+        ):
+            with self.assertRaisesRegex(IssueError, error) as raised:
+                worker.rpc(command)
+            self.assertNotIsInstance(raised.exception, worker.HandoffUnreachable)
+        with (
+            patch.object(
+                worker.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired("ssh", 60),
+            ),
+            self.assertRaises(worker.HandoffUnreachable),
+        ):
+            worker.rpc(["ssh"])
+        with (
+            patch.object(worker.subprocess, "run", side_effect=FileNotFoundError()),
+            self.assertRaises(IssueError) as missing,
+        ):
+            worker.rpc(["ssh"])
+        self.assertNotIsInstance(missing.exception, worker.HandoffUnreachable)
+
+    def test_only_a_short_route_outage_exits_with_the_retry_status(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        root = Path(self.temporary.name)
+        config = root / "config.json"
+        config.write_text(json.dumps(CONFIG))
+        arguments = [
+            "--config",
+            str(config),
+            "--state",
+            str(root / "main.sqlite3"),
+            "--spool",
+            str(root / "spool"),
+        ]
+        outage = root / "main.sqlite3.config.outage"
+        down = worker.HandoffUnreachable("route down")
+
+        def run(result):
+            with (
+                patch.object(worker, "run_once", side_effect=[result]),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                return worker.main(arguments)
+
+        def mark(started_ago, last_failure_ago):
+            now = time.time()
+            outage.write_text(repr(now - started_ago))
+            os.utime(outage, (now - last_failure_ago, now - last_failure_ago))
+            return float(outage.read_text())
+
+        self.assertEqual(run(down), worker.TRANSIENT_EXIT)
+        self.assertAlmostEqual(float(outage.read_text()), time.time(), delta=60)
+        started = mark(540, 60)
+        self.assertEqual(run(down), worker.TRANSIENT_EXIT)
+        self.assertEqual(float(outage.read_text()), started)
+        self.assertEqual(run(IssueError("claim identity is invalid")), 2)
+        self.assertTrue(outage.exists())
+        mark(worker.OUTAGE_GRACE_SECONDS + 60, 60)
+        self.assertEqual(run(down), 2)
+        # A marker left by an outage long ago (pause, reboot) starts a new outage.
+        mark(3600, 3600)
+        self.assertEqual(run(down), worker.TRANSIENT_EXIT)
+        self.assertAlmostEqual(float(outage.read_text()), time.time(), delta=60)
+        self.assertEqual(run({"status": "empty"}), 0)
+        self.assertFalse(outage.exists())
 
 
 if __name__ == "__main__":

@@ -15,11 +15,41 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from .content import IssueError, load_json
 from .curation import destination
 from .curation_documents import MAX_PDF
+
+# EX_TEMPFAIL; the unit restarts only on this status (RestartForceExitStatus=75).
+TRANSIENT_EXIT = 75
+# Exit status of tg when its native outbox admitted the send without a receipt.
+NATIVE_QUEUED_EXIT = 75
+# The ssh client exits 255 on any error of its own, including a host key or login failure.
+SSH_ERROR_EXIT = 255
+# ssh errors about the host key or login; they win over a route message printed with them.
+SSH_REJECTED = re.compile(
+    r"Permission denied|Host key verification failed"
+    r"|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication failures"
+)
+# ssh errors that mean the route is down or dropped mid-session.
+SSH_ROUTE_DOWN = re.compile(
+    r"Connection timed out|Connection refused|No route to host|Network is unreachable"
+    r"|Could not resolve hostname|Temporary failure in name resolution"
+    r"|Connection closed by|Connection reset by|Operation timed out"
+    r"|closed by remote host|Broken pipe|not responding"
+)
+# A route outage that lasts longer than this is reported as a failure.
+OUTAGE_GRACE_SECONDS = 600
+# Failures further apart than this belong to separate outages. It exceeds the longest
+# gap inside one outage: the restart delay (up to 5 minutes where a manager-wide
+# RestartMaxDelaySec= backoff applies) plus one poll (TimeoutStartSec=4min).
+OUTAGE_GAP_SECONDS = 600
+
+
+class HandoffUnreachable(IssueError):
+    """The newspaper host is unreachable, stalled or busy; a later poll retries."""
 
 
 def argv(value):
@@ -38,8 +68,15 @@ def rpc(command, payload=None, maximum=14_000_000):
         result = subprocess.run(
             argv(command), input=data, capture_output=True, timeout=60, check=False
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise HandoffUnreachable("Document handoff timed out") from exc
+    except OSError as exc:
         raise IssueError(f"Document handoff unavailable: {type(exc).__name__}") from exc
+    if result.returncode == SSH_ERROR_EXIT:
+        detail = " ".join(result.stderr.decode("utf-8", "replace").split())
+        route_down = SSH_ROUTE_DOWN.search(detail) and not SSH_REJECTED.search(detail)
+        error = HandoffUnreachable if route_down else IssueError
+        raise error(f"Document handoff ssh error (exit 255): {detail[-300:]}")
     if result.returncode or len(result.stdout) > maximum:
         raise IssueError("Document handoff did not return a bounded successful receipt")
     return json.loads(result.stdout)
@@ -114,7 +151,7 @@ def send_native(config, path, runner=subprocess.run, environment=None):
     match = re.fullmatch(r"OK tg#([1-9][0-9]*)", output.strip())
     if result.returncode == 0 and match:
         return {"status": "delivered", "message_id": int(match.group(1))}
-    if result.returncode == 75:
+    if result.returncode == NATIVE_QUEUED_EXIT:
         return {"status": "queued", "reason": "native_outbox_receipt_pending"}
     return {
         "status": "uncertain",
@@ -261,6 +298,23 @@ def run_once(config, db, spool, transport=rpc, sender=send_native):
     }
 
 
+def record_route_failure(marker, now):
+    """Record a route failure and return how long the current outage has lasted.
+
+    The marker holds the outage start; its modification time is the latest failure,
+    so a marker left behind by an earlier outage (pause, reboot) starts a new one.
+    """
+    try:
+        last = marker.stat().st_mtime
+        started = float(marker.read_text())
+    except (FileNotFoundError, ValueError):
+        last = started = None
+    if last is None or now - last > OUTAGE_GAP_SECONDS:
+        started = now
+    marker.write_text(repr(started))
+    return now - started
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(
@@ -271,6 +325,8 @@ def main(argv=None):
     parser.add_argument("--spool", required=True)
     args = parser.parse_args(argv)
     db = None
+    # One marker per instance: instances share the state path but not their route.
+    outage = Path(f"{args.state}.{Path(args.config).stem}.outage")
     try:
         config = load_json(args.config)
         lock = Path(args.state + ".lock")
@@ -279,6 +335,7 @@ def main(argv=None):
             fcntl.flock(stream, fcntl.LOCK_EX)
             db = connect(args.state)
             print(json.dumps(run_once(config, db, args.spool), ensure_ascii=False))
+            outage.unlink(missing_ok=True)
         return 0
     except (IssueError, OSError, ValueError, KeyError, TypeError) as exc:
         print(
@@ -287,6 +344,11 @@ def main(argv=None):
             ),
             file=sys.stderr,
         )
+        if (
+            isinstance(exc, HandoffUnreachable)
+            and record_route_failure(outage, time.time()) < OUTAGE_GRACE_SECONDS
+        ):
+            return TRANSIENT_EXIT
         return 2
     finally:
         if db:
