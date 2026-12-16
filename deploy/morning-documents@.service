@@ -7,4 +7,13 @@ Type=oneshot
 UMask=0077
 ExecStart=%h/.local/share/morning-magazine/venv/bin/morning-magazine-documents --config %h/.config/morning-magazine/%i-documents.json --state %h/.local/share/morning-magazine/documents.sqlite3 --spool %h/.local/share/morning-magazine/document-spool
 TimeoutStartSec=4min
+# The SSH route to the newspaper host drops for about a minute during the nightly
+# 03:00 network restart. The worker exits 75 only while the handoff is unreachable,
+# stalled or busy, for at most ten minutes; retry those polls directly instead of
+# marking the unit failed. Every poll is idempotent, so a retry repeats no delivery.
+# Any other error, and a longer outage, still leaves the unit failed.
+# RestartMode= needs systemd 254 or newer.
+RestartForceExitStatus=75
+RestartMode=direct
+RestartSec=30s
 NoNewPrivileges=true

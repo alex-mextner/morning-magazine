@@ -243,8 +243,22 @@ states that choices are preserved, and names the operator reconciliation require
 before another assembly can proceed.
 
 Install `morning-documents@.service` and its thirty-second timer on the existing
-bot owner host. The canonical digest/feedback worker and its database remain on
-the newspaper host. Keep the two private journals across upgrades.
+bot owner host; the service needs systemd 254 or newer (`RestartMode=direct`). The
+canonical digest/feedback worker and its database remain on the newspaper host.
+Keep the two private journals across upgrades. When the SSH route to the newspaper
+host is down, or the handoff does not answer within a minute (a stalled route or a
+busy newspaper host), for example during the nightly network restart, the worker
+itself exits 75 (the standard temporary-failure status) and systemd retries the
+poll after thirty seconds instead of marking the service failed. The worker reads
+ssh's error message to tell a route outage from a rejection, so the claim and
+settle commands must keep ssh's default log level (no `-q`). A host key or login
+failure that ssh reports, an outage longer than ten minutes and any other error
+leave the service failed. Such a retry runs without the timer. To pause delivery,
+stop the timer and wait until
+`systemctl --user is-active morning-documents@<profile>.service` reports
+`inactive` or `failed`; a pending retry ends by itself within about fifteen
+minutes. Never stop the service while a poll runs: it may be claiming or handing a
+PDF to `tg`, and an interrupted send is held for manual reconciliation.
 
 ## Focused verification
 
