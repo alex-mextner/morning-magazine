@@ -155,9 +155,9 @@ CARD_PROFILE = {
 
 CARD_BODY = "Приложение добавляет управление светом и климатом из панели задач без облачного сервиса."
 CARD_TITLE = "Управление светом из панели задач"
-CARD_LONG_TITLE = (
-    "Очень длинный заголовок который явно превышает допустимый лимит в десять слов"
-)
+# Card-mode titles are bounded by characters, not words (#37), so an invalid
+# card title here is built from the limit constant and always exceeds it.
+CARD_LONG_TITLE = "Очень длинный заголовок " + "о" * editor.CARD_TITLE_CHAR_LIMIT
 
 
 def card_story(number=1):
@@ -263,13 +263,10 @@ class DigestCardContractTests(unittest.TestCase):
         first, second = self.candidate_ids()
         body = "Приложение добавляет управление светом и климатом из панели задач без облачного сервиса."
         good_title = "Управление светом из панели задач"
-        long_title = (
-            "Очень длинный заголовок который явно превышает допустимый лимит в десять слов"
-        )
         responses = [
             card_response(
                 [
-                    {"id": first, "title": long_title, "body": body},
+                    {"id": first, "title": CARD_LONG_TITLE, "body": body},
                     {"id": second, "title": good_title, "body": body},
                 ]
             ),
@@ -312,17 +309,14 @@ class DigestCardContractTests(unittest.TestCase):
         first, second = self.candidate_ids()
         body = "Приложение добавляет управление светом и климатом из панели задач без облачного сервиса."
         good_title = "Управление светом из панели задач"
-        long_title = (
-            "Очень длинный заголовок который явно превышает допустимый лимит в десять слов"
-        )
         responses = [
             card_response(
                 [
-                    {"id": first, "title": long_title, "body": body},
+                    {"id": first, "title": CARD_LONG_TITLE, "body": body},
                     {"id": second, "title": good_title, "body": body},
                 ]
             ),
-            card_response([{"id": first, "title": long_title, "body": body}]),
+            card_response([{"id": first, "title": CARD_LONG_TITLE, "body": body}]),
             card_response([{"id": first, "title": good_title, "body": body}]),
         ]
 
@@ -331,7 +325,9 @@ class DigestCardContractTests(unittest.TestCase):
         ) as provider, patch(
             "morning_magazine.editor.lint", side_effect=card_lint_receipt
         ):
-            with self.assertRaisesRegex(IssueError, "layout budget.*re-requests it"):
+            with self.assertRaisesRegex(
+                IssueError, "digest card size limit.*re-requests it"
+            ):
                 curation_cards.prepare(
                     self.store, self.profile, self.now, self.directory, 10
                 )
@@ -554,6 +550,75 @@ class DigestCardContractTests(unittest.TestCase):
                 )
                 self.assertEqual(edited, [])
                 self.assertEqual(len(rejected), 1)
+
+    def test_card_title_over_ten_words_within_the_character_bound_is_accepted(self):
+        # #37: digest cards carry long English-brand titles (11-13 words); only
+        # the 180-character store bound applies in card mode.
+        item = card_story(1)
+        title = (
+            "Управление светом и климатом из панели задач через открытое "
+            "приложение без сервиса"
+        )
+        self.assertEqual(len(title.split()), 12)
+        self.assertLess(len(title), editor.CARD_TITLE_CHAR_LIMIT)
+        rejected = []
+        response = card_response([{"id": item["id"], "title": title, "body": CARD_BODY}])
+        edited, _ = editor.edit(
+            [item], {"_curation_cards": True}, response=response, rejected=rejected
+        )
+        self.assertEqual(rejected, [])
+        self.assertEqual(edited[0]["title"], title)
+        # The review bound is > CARD_TITLE_CHAR_LIMIT, so an exactly-180 title
+        # must stay accepted, matching the store's save_card check.
+        exact = "о" * editor.CARD_TITLE_CHAR_LIMIT
+        exact_rejected = []
+        exact_response = card_response(
+            [{"id": item["id"], "title": exact, "body": CARD_BODY}]
+        )
+        exact_edited, _ = editor.edit(
+            [item],
+            {"_curation_cards": True},
+            response=exact_response,
+            rejected=exact_rejected,
+        )
+        self.assertEqual(exact_rejected, [])
+        self.assertEqual(exact_edited[0]["title"], exact)
+
+    def test_card_title_beyond_the_character_bound_is_rejected(self):
+        item = card_story(1)
+        rejected = []
+        response = card_response(
+            [{"id": item["id"], "title": CARD_LONG_TITLE, "body": CARD_BODY}]
+        )
+        edited, _ = editor.edit(
+            [item], {"_curation_cards": True}, response=response, rejected=rejected
+        )
+        self.assertEqual(edited, [])
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("digest card size limit", rejected[0]["reason"])
+
+    def test_full_copy_title_over_ten_words_is_still_rejected(self):
+        item = card_story(1)
+        title = "Одиннадцать слов в заголовке полной заметки хороший редактор по-прежнему должен отвергать"
+        self.assertEqual(len(title.split()), 11)
+        rejected = []
+        response = card_response([{"id": item["id"], "title": title, "body": CARD_BODY}])
+        edited, _ = editor.edit([item], {}, response=response, rejected=rejected)
+        self.assertEqual(edited, [])
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("layout budget", rejected[0]["reason"])
+
+    def test_card_prompt_states_the_character_bound_not_the_word_rule(self):
+        prompt = editor.request_prompt([card_story(1)], {"_curation_cards": True})
+        bound = str(editor.CARD_TITLE_CHAR_LIMIT)
+        self.assertIn(f"не длиннее {bound} символов", prompt)
+        self.assertNotIn("до 10 слов", prompt)
+        editorial = editor._editorial_prompt([card_story(1)], {"_curation_cards": True})
+        self.assertIn(f"Заголовок не длиннее {bound} символов.", editorial)
+        self.assertNotIn("Заголовок максимум 10 слов", editorial)
+        # Full-copy prompt keeps the ten-word rule.
+        full = editor._editorial_prompt([card_story(1)])
+        self.assertIn("Заголовок максимум 10 слов.", full)
 
     def test_profile_error_after_the_call_is_not_blamed_on_the_answer(self):
         self.fresh_store()
