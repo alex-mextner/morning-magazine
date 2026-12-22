@@ -15,6 +15,10 @@ from .content import (
     validate_russian,
 )
 
+# `--fail-on error`: an owner-relaxed wording rule reports a warning (severity warn in
+# the shared dictionary, tg#35032), and a warning must never reject a card — only a real
+# error finding may. Without the flag the prose profile's own fail_on (warning) turns
+# every warning into a block verdict and the digest loses the card.
 DEFAULT_LINT = [
     "text-lint",
     "check",
@@ -22,6 +26,8 @@ DEFAULT_LINT = [
     "ru",
     "--profile",
     "prose",
+    "--fail-on",
+    "error",
     "--format",
     "json",
 ]

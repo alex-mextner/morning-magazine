@@ -42,7 +42,7 @@ Copy a full profile to `~/.config/morning-magazine/ultra.json`. Configure `print
 
 The optional `editorial_brief` profile field supplies the reader's tone and interests. It cannot remove source facts or change the required item/quote contract.
 
-`textlint_command` is an argv array, run without a shell. One article is sent via stdin. A trusted SSH wrapper may run TextLint on another owned computer. The default is `text-lint check --lang ru --profile prose --format json`.
+`textlint_command` is an argv array, run without a shell. One article is sent via stdin. A trusted SSH wrapper may run TextLint on another owned computer. The default is `text-lint check --lang ru --profile prose --fail-on error --format json`: the prose profile itself fails on warnings, so without `--fail-on error` a warn-severity dictionary rule (the owner relaxation) would reject the card instead of only warning.
 
 ```sh
 morning-magazine collect --profile /private/ultra.json \
