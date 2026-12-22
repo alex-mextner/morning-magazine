@@ -94,8 +94,8 @@ Both card publication and selected PDF copy run real TextLint, including
 native, Vale, AIW-RU and non-truncated Laya checks. Operator-imported copy is labeled
 as operator copy and still goes through that gate.
 
-Digest cards are short: a title of at most 10 words and a summary of at most 80
-words, checked when the provider answer is reviewed; the summary limit is checked
+Digest cards are short: a title of at most 180 characters and a summary of at most
+80 words, checked when the provider answer is reviewed; both limits are checked
 again when the card is stored. Accepted cards of an answer are stored even when
 another card in it is rejected, including a card that a complete TextLint check
 blocks. An unavailable or incomplete check is not a rejection: it stops card
