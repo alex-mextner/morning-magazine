@@ -97,6 +97,33 @@ class EditorialTests(unittest.TestCase):
             self.assertIn("Проверенные сведения", run.call_args.kwargs["input"])
             self.assertNotIn("Точная цитата", run.call_args.kwargs["input"])
 
+    def test_default_lint_blocks_only_on_errors(self):
+        # The prose profile itself fails on warnings, so without `--fail-on error` a
+        # warn-severity dictionary rule (owner relaxation tg#35032) returns exit 1 with a
+        # block verdict and the digest loses the card. The default command must pin the
+        # blocking threshold to real errors.
+        profile = copy.deepcopy(self.profile)
+        profile.pop("textlint_command", None)
+        with patch(
+            "morning_magazine.editor.subprocess.run",
+            return_value=SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "schema": "text-lint/report@1",
+                        "verdict": "warn",
+                        "engines": {
+                            name: {"status": "ok", "truncated": False}
+                            for name in ("native", "vale", "aiw-ru", "laya")
+                        },
+                    }
+                ),
+            ),
+        ) as run:
+            editor.lint([item()], profile)
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[argv.index("--fail-on") + 1], "error")
+
     def test_lint_invalid_json_never_passes(self):
         with patch(
             "morning_magazine.editor.subprocess.run",

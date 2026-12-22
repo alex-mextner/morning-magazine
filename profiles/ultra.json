@@ -22,6 +22,8 @@
     "ru",
     "--profile",
     "prose",
+    "--fail-on",
+    "error",
     "--format",
     "json"
   ],
