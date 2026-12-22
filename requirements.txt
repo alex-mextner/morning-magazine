@@ -1,7 +1,7 @@
 # Resolved production dependencies; refresh deliberately and run CI.
 charset-normalizer==3.5.3
 pillow==13.0.0
-pypdf==6.21.4
+pypdf==7.2.0
 reportlab==4.5.1
 numpy==2.3.5
 opencv-python-headless==4.14.0.94
